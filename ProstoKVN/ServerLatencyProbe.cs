@@ -1,133 +1,171 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
-using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text.Json;
 
+
 namespace ProstoKVN;
 
-public enum ServerLatencyMethod { Tcp, Icmp }
-public sealed record ServerLatencyResult(ServerLatencyMethod Method, int? Milliseconds,
-    DateTime MeasuredUtc, string Detail);
+public sealed record ServerLatencyResult(int? Milliseconds, DateTime MeasuredUtc, string Detail);
 
-/// <summary>Endpoint RTT only. Never starts a tunnel or changes proxy/route settings.</summary>
 public sealed class ServerLatencyProbe
 {
-    private static readonly HttpClient DnsClient = CreateDnsClient();
-    private readonly SemaphoreSlim concurrency = new(6,6);
-    private readonly ConcurrentDictionary<string,(DateTime Expires,IPAddress[] Values)> addresses = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Func<string,CancellationToken,Task<IPAddress[]>> resolver;
-    private readonly Func<IPAddress,int,CancellationToken,Task<int?>> tcp;
-    private readonly Func<IPAddress,CancellationToken,Task<int?>> icmp;
+    private const string Target = "https://www.gstatic.com/generate_204";
+    private static readonly SemaphoreSlim Slots = new(3);
+    private readonly Func<ProxyNode, CancellationToken, Task<int?>> measure;
 
-    public ServerLatencyProbe(Func<string,CancellationToken,Task<IPAddress[]>>? resolve = null,
-        Func<IPAddress,int,CancellationToken,Task<int?>>? connect = null,
-        Func<IPAddress,CancellationToken,Task<int?>>? echo = null)
+    public ServerLatencyProbe(Func<ProxyNode, CancellationToken, Task<int?>>? measure = null)
+        => this.measure = measure ?? MeasureProfileAsync;
+
+    public async Task<ServerLatencyResult> MeasureAsync(ProxyNode node, CancellationToken cancellation = default)
     {
-        resolver=resolve??ResolveAsync;tcp=connect??TcpAsync;icmp=echo??IcmpAsync;
-    }
-    public static ServerLatencyMethod MethodFor(ProxyNode node)
-        => node.Values.TryGetValue("type",out var type) && Convert.ToString(type)?.ToLowerInvariant() is "hysteria2" or "hy2" or "tuic"
-            ? ServerLatencyMethod.Icmp : ServerLatencyMethod.Tcp;
-    public async Task<ServerLatencyResult> MeasureAsync(ProxyNode node,CancellationToken cancellation=default)
-    {
-        var method=MethodFor(node);
-        await concurrency.WaitAsync(cancellation).ConfigureAwait(false);
+        await Slots.WaitAsync(cancellation).ConfigureAwait(false);
         try
         {
-            string host=node.Values.TryGetValue("server",out var server)?Convert.ToString(server)??"":"";
-            if(string.IsNullOrWhiteSpace(host))return Result(method,null,"Нет адреса сервера.");
-            if(!node.Values.TryGetValue("port",out var rawPort) || !int.TryParse(Convert.ToString(rawPort),out int port) || port is <1 or >65535)
-                return Result(method,null,"Нет корректного порта сервера.");
-            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            timeout.CancelAfter(TimeSpan.FromSeconds(7));
-            IPAddress[] resolved;
-            if(addresses.TryGetValue(host,out var cached) && cached.Expires>DateTime.UtcNow)resolved=cached.Values;
-            else
-            {
-                resolved=await resolver(host,timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
-                if(resolved.Length>0 && resolved.All(a=>!IsFakeIp(a)))
-                    addresses[host]=(DateTime.UtcNow.AddSeconds(30),resolved);
-            }
-            var candidates=resolved.Where(a=>!IsFakeIp(a)).OrderBy(a=>a.AddressFamily==AddressFamily.InterNetwork?0:1).Take(2).ToArray();
-            if(candidates.Length==0)return Result(method,null,"Не удалось получить настоящий IP сервера; адрес TUN не измеряется.");
-            foreach(var address in candidates)
-            {
-                timeout.Token.ThrowIfCancellationRequested();
-                int? milliseconds=method==ServerLatencyMethod.Tcp
-                    ? await tcp(address,port,timeout.Token).ConfigureAwait(false)
-                    : await icmp(address,timeout.Token).ConfigureAwait(false);
-                if(milliseconds.HasValue)return Result(method,milliseconds,
-                    method==ServerLatencyMethod.Tcp?"Время TCP-подключения к порту сервера по текущему сетевому маршруту."
-                        :"ICMP-отклик адреса сервера. Доступность UDP и работа VPN проверяются отдельно.");
-            }
-            return Result(method,null,method==ServerLatencyMethod.Icmp
-                ?"Нет ICMP-ответа. Сервер может запрещать пинг; это не означает, что VPN недоступен."
-                :"Порт сервера не ответил за время проверки. Это проверка отклика, а не авторизации VPN.");
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromSeconds(18));
+            int? milliseconds = await Task.Run(() => measure(node, timeout.Token), timeout.Token).ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
+            return new(milliseconds, DateTime.UtcNow, milliseconds.HasValue
+                ? "Медиана трёх HTTPS-запросов к www.gstatic.com через этот профиль после установки соединения."
+                : "Проверочный сайт не вернул ожидаемый ответ через этот профиль.");
         }
-        catch(OperationCanceledException) when(cancellation.IsCancellationRequested){throw;}
-        catch(Exception e) when(e is SocketException or HttpRequestException or PingException or OperationCanceledException or JsonException)
-        {return Result(method,null,"Не удалось измерить отклик в текущей сети. Проверьте позже.");}
-        finally{concurrency.Release();}
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is HttpRequestException or SocketException or IOException
+            or OperationCanceledException or System.ComponentModel.Win32Exception or FormatException
+            or InvalidOperationException or NotSupportedException or JsonException)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            return new(null, DateTime.UtcNow, "Не удалось получить HTTPS-ответ через этот профиль.");
+        }
+        finally { Slots.Release(); }
     }
-    private static ServerLatencyResult Result(ServerLatencyMethod method,int? milliseconds,string detail)
-        =>new(method,milliseconds,DateTime.UtcNow,detail);
-    public static bool IsFakeIp(IPAddress address)
+
+    private static async Task<int?> MeasureProfileAsync(ProxyNode node, CancellationToken token)
     {
-        if(address.IsIPv4MappedToIPv6)address=address.MapToIPv4();
-        var bytes=address.GetAddressBytes();
-        return bytes.Length==4 && bytes[0]==198 && bytes[1] is 18 or 19;
-    }
-    private static async Task<int?> TcpAsync(IPAddress address,int port,CancellationToken cancellation)
-    {
-        using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        timeout.CancelAfter(TimeSpan.FromSeconds(2));
-        using var socket=new TcpClient(address.AddressFamily);
-        var watch=Stopwatch.StartNew();
-        try{await socket.ConnectAsync(address,port,timeout.Token).ConfigureAwait(false);return Math.Max(1,(int)watch.ElapsedMilliseconds);}
-        catch(SocketException){return null;}
-        catch(OperationCanceledException) when(!cancellation.IsCancellationRequested){return null;}
-    }
-    private static async Task<int?> IcmpAsync(IPAddress address,CancellationToken cancellation)
-    {
-        using var ping=new Ping();
-        var reply=await ping.SendPingAsync(address,TimeSpan.FromSeconds(2),cancellationToken:cancellation).ConfigureAwait(false);
-        return reply.Status==IPStatus.Success?Math.Max(1,(int)reply.RoundtripTime):null;
-    }
-    private static HttpClient CreateDnsClient()
-    {
-        var handler=new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false,
-            ConnectCallback=async(_,cancellation)=>
+        // Use the same transport as Connect, with a private listener and no system routing changes.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        string password = Guid.NewGuid().ToString("N");
+        var directory = Directory.CreateTempSubdirectory("ProstoKVN-ping-");
+        using var process = new Process();
+        bool started = false;
+        void Stop()
+        {
+            if (started && !process.HasExited)
             {
-                var socket=new Socket(AddressFamily.InterNetwork,SocketType.Stream,ProtocolType.Tcp);
-                try{await socket.ConnectAsync(IPAddress.Parse("8.8.8.8"),443,cancellation).ConfigureAwait(false);return new NetworkStream(socket,true);}
-                catch{socket.Dispose();throw;}
-            }};
-        return new HttpClient(handler){Timeout=TimeSpan.FromSeconds(4)};
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit(3000);
+            }
+        }
+        void Cleanup()
+        {
+            try { Stop(); }
+            finally { if (directory.Exists) directory.Delete(true); }
+        }
+        void OnExit(object? sender, EventArgs args)
+        {
+            try { Cleanup(); } catch { /* Windows is closing the application. */ }
+        }
+        AppDomain.CurrentDomain.ProcessExit += OnExit;
+        try
+        {
+            string path = Path.Combine(directory.FullName, "config.json");
+            var start = BuildStartInfo(node, port, password, path);
+            token.ThrowIfCancellationRequested();
+            listener.Stop();
+            process.StartInfo = start;
+            started = process.Start();
+            if (!started) return null;
+            process.BeginOutputReadLine();
+            process.BeginErrorReadLine();
+            while (!process.HasExited)
+            {
+                token.ThrowIfCancellationRequested();
+                using var ready = new TcpClient();
+                try { await ready.ConnectAsync(IPAddress.Loopback, port, token).ConfigureAwait(false); break; }
+                catch (SocketException) { await Task.Delay(60, token).ConfigureAwait(false); }
+            }
+            if (process.HasExited) return null;
+            File.Delete(path);
+            var proxy = new WebProxy($"socks5://127.0.0.1:{port}") { Credentials = new NetworkCredential("probe", password) };
+            using var client = new HttpClient(new SocketsHttpHandler
+            {
+                Proxy = proxy, UseProxy = true, AllowAutoRedirect = false, UseCookies = false
+            });
+            var samples = new int[3];
+            // Warm up the tunnel and TLS session, then measure requests on that connection.
+            for (int i = -1; i < samples.Length; i++)
+            {
+                var watch = Stopwatch.StartNew();
+                using var response = await client.GetAsync(Target, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                if (response.StatusCode != HttpStatusCode.NoContent || process.HasExited) return null;
+                if (i >= 0) samples[i] = (int)Math.Ceiling(watch.Elapsed.TotalMilliseconds);
+            }
+            Array.Sort(samples);
+            return samples[1];
+        }
+        finally
+        {
+            try { Cleanup(); }
+            finally { AppDomain.CurrentDomain.ProcessExit -= OnExit; }
+        }
     }
-    private static async Task<IPAddress[]> ResolveAsync(string host,CancellationToken cancellation)
+
+    private static ProcessStartInfo BuildStartInfo(ProxyNode node, int port, string password, string path)
     {
-        if(IPAddress.TryParse(host,out var literal))return new[]{literal};
-        IPAddress[] local=Array.Empty<IPAddress>();
-        try{local=await Dns.GetHostAddressesAsync(host,cancellation).WaitAsync(TimeSpan.FromSeconds(2),cancellation).ConfigureAwait(false);}
-        catch(Exception e) when(e is SocketException or TimeoutException){}
-        if(local.Length>0 && local.All(a=>!IsFakeIp(a)))return local;
-        using var request=new HttpRequestMessage(HttpMethod.Get,"https://dns.google/resolve?name="+Uri.EscapeDataString(host)+"&type=A&edns_client_subnet=0.0.0.0/0");
-        request.Headers.TryAddWithoutValidation("Accept","application/dns-json");
-        using var response=await DnsClient.SendAsync(request,HttpCompletionOption.ResponseHeadersRead,cancellation).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        if(response.Content.Headers.ContentLength>65536)throw new JsonException("DNS response too large");
-        using var stream=await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-        using var limited=new MemoryStream();var buffer=new byte[4096];int count;
-        while((count=await stream.ReadAsync(buffer,cancellation).ConfigureAwait(false))>0)
-        {if(limited.Length+count>65536)throw new JsonException("DNS response too large");limited.Write(buffer,0,count);}
-        using var json=JsonDocument.Parse(limited.ToArray());
-        if(!json.RootElement.TryGetProperty("Answer",out var answers))return Array.Empty<IPAddress>();
-        return answers.EnumerateArray().Where(a=>a.TryGetProperty("type",out var type)&&type.GetInt32()==1)
-            .Select(a=>a.TryGetProperty("data",out var data)&&IPAddress.TryParse(data.GetString(),out var ip)?ip:null)
-            .OfType<IPAddress>().Where(a=>!IsFakeIp(a)).Distinct().ToArray();
+        string directory = Path.GetDirectoryName(path)!;
+        var engine = EngineSelector.Choose(node);
+        var start = new ProcessStartInfo
+        {
+            WorkingDirectory = directory, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+
+        string config;
+        switch (engine)
+        {
+            case TunnelEngine.Xray:
+                start.FileName = XraySidecar.Executable;
+                var xray = XraySidecar.BuildConfig(node.NativeXrayConfig!);
+                var inbound = xray["inbounds"]![0]!;
+                inbound["port"] = port;
+                inbound["settings"] = JsonSerializer.SerializeToNode(new { auth = "password", accounts = new[] { new { user = "probe", pass = password } } });
+                config = xray.ToJsonString();
+                break;
+            case TunnelEngine.SingBox:
+                start.FileName = SingBoxSidecar.Executable;
+                var singBox = JsonSerializer.SerializeToNode(SingBoxSidecar.BuildConfig(node, port))!;
+                singBox["inbounds"]![0]!["users"] = JsonSerializer.SerializeToNode(new[] { new { username = "probe", password } });
+                config = singBox.ToJsonString();
+                break;
+            default:
+                start.FileName = VpnCore.CoreExecutable;
+                var outbound = new Dictionary<string, object?>(node.Values) { ["name"] = "latency-egress" };
+                config = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["socks-port"] = port, ["allow-lan"] = false, ["mode"] = "rule",
+                    ["authentication"] = new[] { "probe:" + password },
+                    ["proxies"] = new[] { outbound }, ["rules"] = new[] { "MATCH,latency-egress" }
+                });
+                break;
+        }
+        File.WriteAllText(path, config);
+        if (engine == TunnelEngine.Mihomo)
+        {
+            start.ArgumentList.Add("-d");
+            start.ArgumentList.Add(directory);
+            start.ArgumentList.Add("-f");
+        }
+        else
+        {
+            start.ArgumentList.Add("run");
+            start.ArgumentList.Add("-c");
+        }
+        start.ArgumentList.Add(path);
+        return start;
     }
 }

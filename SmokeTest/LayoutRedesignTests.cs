@@ -41,7 +41,7 @@ public static class LayoutRedesignTests
                 }
                 w.Show();Pump();Save(w,"00-welcome");Invoke("HideOnboarding");
                 var nodes=new List<ProxyNode>{new(){Name="Германия · Основной",Values=new(){["type"]="vless",["server"]="one.example",["port"]=443}},new(){Name="Нидерланды · Резервный",Values=new(){["type"]="trojan",["server"]="two.example",["port"]=443}}};
-                nodes[0].CompleteLatencyCheck(new(ServerLatencyMethod.Tcp,83,DateTime.UtcNow,"Тестовое измерение"));
+                nodes[0].CompleteLatencyCheck(new(83,DateTime.UtcNow,"Тестовое измерение"));
                 Set("nodes",nodes);Get<ComboBox>("ServerBox").ItemsSource=nodes;Get<ComboBox>("ServerBox").SelectedIndex=0;Invoke("RefreshNodeChoices");Invoke("UpdateConnectionUi");
                 Set("rules",new List<RouteRule>{new(){Domain="example.com",Label="Рабочий сервис",Route="VEGA",Manual=true},new(){Domain="process-name:chrome.exe",Label="Браузер",Route="DIRECT",Manual=true}});Invoke("RefreshRules");
                 var profiles=new List<SubscriptionProfile>{new(){Name="Основная подписка",NodeCount=41,DetectedFormat="Xray JSON"},new(){Name="Резервная подписка",NodeCount=12,DetectedFormat="Mihomo"}};

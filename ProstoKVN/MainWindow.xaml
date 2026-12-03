@@ -43,7 +43,7 @@
      </Grid></Border>
      <Border Grid.Row="2" Style="{StaticResource Card}"><StackPanel>
       <DockPanel Margin="0,0,0,12"><StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-       <Button x:Name="PingSelectedButton" Content="Пинг" Click="PingSelected_Click" Style="{StaticResource GhostButton}" MinHeight="32" Padding="10,5" Margin="0,0,4,0" IsEnabled="False" ToolTip="Проверить отклик выбранного сервера"/>
+       <Button x:Name="PingSelectedButton" Content="Пинг" Click="PingSelected_Click" Style="{StaticResource GhostButton}" MinHeight="32" Padding="10,5" Margin="0,0,4,0" IsEnabled="False" ToolTip="Измерить HTTPS-задержку через выбранный профиль"/>
        <Button x:Name="PingAllButton" Content="Проверить все" Click="PingAll_Click" Style="{StaticResource GhostButton}" MinHeight="32" Padding="10,5" Margin="0" IsEnabled="False"/>
       </StackPanel><TextBlock Text="Сервер" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center"/></DockPanel>
       <ComboBox x:Name="ServerBox" MinHeight="64" Margin="0" FontSize="14" MaxDropDownHeight="336"
@@ -80,7 +80,7 @@
             <Border x:Name="ServerRow" Background="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}">
              <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions>
               <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"/>
-              <Button Grid.Column="1" Click="PingServerRow_Click" Focusable="False" Margin="3,0,0,0" Padding="7,5" ToolTip="Проверить отклик этого сервера" AutomationProperties.Name="Проверить отклик сервера">
+              <Button Grid.Column="1" Click="PingServerRow_Click" Focusable="False" Margin="3,0,0,0" Padding="7,5" ToolTip="Измерить HTTPS-задержку через этот профиль" AutomationProperties.Name="Проверить отклик сервера">
                <TextBlock Text="&#xE72C;" FontFamily="Segoe MDL2 Assets" FontSize="12"/>
                <Button.Style><Style TargetType="Button" BasedOn="{StaticResource GhostButton}">
                 <Style.Triggers><DataTrigger Binding="{Binding IsLatencyChecking}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers>
@@ -98,7 +98,7 @@
         </ComboBox.ItemContainerStyle>
         <ComboBox.ToolTip><StackPanel><TextBlock Text="{Binding SelectedItem,ElementName=ServerBox}" TextWrapping="Wrap" MaxWidth="310"/><TextBlock Text="{Binding Text,ElementName=ServerHint}" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" MaxWidth="310" Margin="0,5,0,0"/></StackPanel></ComboBox.ToolTip>
        </ComboBox>
-      <TextBlock x:Name="ServerLatencyHint" Text="Отклик сервера по текущему маршруту" Style="{StaticResource FormHint}"/>
+      <TextBlock x:Name="ServerLatencyHint" Text="HTTPS-задержка до www.gstatic.com через выбранный профиль" Style="{StaticResource FormHint}"/>
       <TextBlock x:Name="ServerSubscriptionText" Style="{StaticResource FormHint}" Visibility="Collapsed"/>
 
       <TextBlock x:Name="ServerHint" Visibility="Collapsed"/>

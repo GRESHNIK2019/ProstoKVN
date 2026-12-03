@@ -24,9 +24,9 @@ public sealed class ProxyNode : System.ComponentModel.INotifyPropertyChanged
         : Latency.Milliseconds.HasValue ? $"{Latency.Milliseconds} мс" : "Нет ответа";
     [JsonIgnore] public string LatencyBand => IsLatencyChecking || Latency?.Milliseconds==null ? "Unknown"
         : Latency.Milliseconds<=100 ? "Fast" : Latency.Milliseconds<=200 ? "Medium" : "Slow";
-    [JsonIgnore] public string LatencyDescription => IsLatencyChecking ? "Проверяем отклик сервера…"
-        : Latency==null ? "Отклик ещё не проверен. TCP для обычных серверов, ICMP для UDP-серверов."
-        : $"{(Latency.Method==ServerLatencyMethod.Tcp?"TCP":"ICMP")} · {Latency.MeasuredUtc.ToLocalTime():HH:mm:ss}. {Latency.Detail}";
+    [JsonIgnore] public string LatencyDescription => IsLatencyChecking ? "Измеряем HTTPS-задержку…"
+        : Latency==null ? "HTTPS-задержка через этот профиль ещё не измерена."
+        : $"HTTPS · {Latency.MeasuredUtc.ToLocalTime():HH:mm:ss}. {Latency.Detail}";
     [JsonIgnore] public string ProtocolCaption
     {
         get

@@ -6,7 +6,7 @@ namespace ProstoKVN;
 
 public partial class MainWindow
 {
-    private ServerLatencyProbe serverLatencyProbe = new();
+    private readonly ServerLatencyProbe serverLatencyProbe = new();
     private CancellationTokenSource latencySession = new();
     private CancellationTokenSource? latencyBatch;
     private int latencyRevision, latencyCompleted, latencyTotal;
@@ -17,7 +17,7 @@ public partial class MainWindow
         ++latencyRevision;
         latencyBatch?.Cancel();latencyBatch=null;
         latencySession.Cancel();latencySession=new();
-        serverLatencyProbe=new();latencyCompleted=latencyTotal=0;
+        latencyCompleted=latencyTotal=0;
         UpdateLatencyUi();
     }
     private void UpdateLatencyUi()
@@ -29,10 +29,10 @@ public partial class MainWindow
         PingAllButton.Content=latencyBatch!=null?"Остановить":"Проверить все";
         if(latencyBatch!=null)
             ServerLatencyHint.Text=$"Проверено {latencyCompleted} из {latencyTotal} · выбор сервера не меняется";
-        else if(selected?.IsLatencyChecking==true)ServerLatencyHint.Text="Измеряем отклик выбранного сервера…";
+        else if(selected?.IsLatencyChecking==true)ServerLatencyHint.Text="Измеряем HTTPS-задержку через профиль…";
         else if(selected?.Latency is { } result)
-            ServerLatencyHint.Text=$"{(result.Method==ServerLatencyMethod.Tcp?"TCP-подключение":"ICMP-пинг")} · обновлено {result.MeasuredUtc.ToLocalTime():HH:mm:ss}";
-        else ServerLatencyHint.Text="Отклик до сервера · TCP / ICMP. Не является проверкой работы VPN.";
+            ServerLatencyHint.Text=$"HTTPS через профиль · обновлено {result.MeasuredUtc.ToLocalTime():HH:mm:ss}";
+        else ServerLatencyHint.Text="HTTPS-задержка до www.gstatic.com через выбранный профиль.";
         ServerLatencyHint.ToolTip=selected?.LatencyDescription??"Добавьте подписку и выберите сервер для проверки.";
     }
     private async void PingSelected_Click(object sender,RoutedEventArgs e)
@@ -60,7 +60,7 @@ public partial class MainWindow
         catch(Exception ex)
         {
             bool current=revision==latencyRevision && !isWindowClosing;
-            node.CompleteLatencyCheck(current?new(ServerLatencyProbe.MethodFor(node),null,DateTime.UtcNow,"Не удалось выполнить проверку отклика."):null);
+            node.CompleteLatencyCheck(current?new(null,DateTime.UtcNow,"Не удалось выполнить проверку отклика."):null);
             if(current)AppendLog("Проверка отклика: "+ex.GetType().Name);
         }
         finally{if(revision==latencyRevision && !isWindowClosing)UpdateLatencyUi();}
@@ -71,7 +71,7 @@ public partial class MainWindow
         var snapshot=nodes.Where(n=>!n.IsLatencyChecking).ToArray();
         if(snapshot.Length==0 || isWindowClosing)return;
         var batch=CancellationTokenSource.CreateLinkedTokenSource(latencySession.Token);
-        latencyBatch=batch;serverLatencyProbe=new();
+        latencyBatch=batch;
         latencyCompleted=0;latencyTotal=snapshot.Length;UpdateLatencyUi();
         try
         {

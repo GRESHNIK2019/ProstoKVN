@@ -20,47 +20,35 @@ public static class ServerLatencyTests
     public static async Task RunAsync()
     {
         Check(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PROSTOKVN_TEST_HOME")),"Isolated data required");
-        var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
-        int port=((IPEndPoint)listener.LocalEndpoint).Port;
-        try
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var local = new ServerLatencyProbe().MeasureAsync(Node(type:"socks5",host:"127.0.0.1",port:port));
+        using (var socket = await listener.AcceptTcpClientAsync().WaitAsync(TimeSpan.FromSeconds(8)))
         {
-            var accept=listener.AcceptTcpClientAsync();
-            var result=await new ServerLatencyProbe().MeasureAsync(Node(host:"127.0.0.1",port:port));
-            using var connection=await accept.WaitAsync(TimeSpan.FromSeconds(3));
-            Check(result.Method==ServerLatencyMethod.Tcp && result.Milliseconds>=1,"Real loopback TCP handshake returns RTT");
+            // The upstream accepts TCP but cannot carry the HTTPS request.
+            listener.Stop();
         }
-        finally{listener.Stop();}
-        var refused=await new ServerLatencyProbe().MeasureAsync(Node(host:"127.0.0.1",port:port));
-        Check(refused.Milliseconds==null,"Refused TCP port is not reported as a successful ping");
-        int calls=0,active=0,maximum=0,dns=0;
-        var probe=new ServerLatencyProbe((_,_)=>{Interlocked.Increment(ref dns);return Task.FromResult(new[]{IPAddress.Loopback});},
-            async(_,_,ct)=>{int now=Interlocked.Increment(ref active);int observed;do{observed=maximum;}while(now>observed && Interlocked.CompareExchange(ref maximum,now,observed)!=observed);
-                try{Interlocked.Increment(ref calls);await Task.Delay(30,ct);return 42;}finally{Interlocked.Decrement(ref active);}},
-            (_,_)=>Task.FromResult<int?>(83));
-        var results=await Task.WhenAll(Enumerable.Range(0,100).Select(i=>probe.MeasureAsync(Node())));
-        Check(results.All(r=>r.Milliseconds==42) && calls==100 && maximum<=6,"100 servers are checked with at most six concurrent probes");
-        Check(dns<=6,"Shared host resolution is reused within a batch");
-        var udp=await probe.MeasureAsync(Node(type:"hysteria2"));
-        var tuic=await probe.MeasureAsync(Node(type:"tuic"));
-        Check(udp.Method==ServerLatencyMethod.Icmp && udp.Milliseconds==83 && tuic.Method==ServerLatencyMethod.Icmp && calls==100,
-            "UDP servers use ICMP rather than probing a misleading TCP port");
-        var fake=new ServerLatencyProbe((_,_)=>Task.FromResult(new[]{IPAddress.Parse("198.18.0.5"),IPAddress.Parse("::ffff:198.19.1.1")}),
-            (_,_,_)=>throw new Exception("Fake IP must not be probed"));
-        Check((await fake.MeasureAsync(Node())).Milliseconds==null,"TUN fake IP addresses never produce false local RTT");
+        Check((await local).Milliseconds == null,"A local TCP handshake never counts as a successful profile RTT");
+        int active=0, maximum=0;
+        var probe=new ServerLatencyProbe(async (node,ct)=>{
+            int now=Interlocked.Increment(ref active);
+            int seen;
+            do {seen=maximum;} while(now>seen && Interlocked.CompareExchange(ref maximum,now,seen)!=seen);
+            try {await Task.Delay(20,ct);return Convert.ToString(node.Values["type"])=="tuic"?83:42;}
+            finally {Interlocked.Decrement(ref active);}
+        });
+        var results=await Task.WhenAll(Enumerable.Range(0,20).Select(i=>probe.MeasureAsync(Node())));
+        Check(results.All(r=>r.Milliseconds==42) && maximum==3,"Bulk probes limit simultaneous transport processes");
+        Check((await probe.MeasureAsync(Node(type:"tuic"))).Milliseconds==83,"The selected UDP profile uses the same HTTPS measurement");
         using var cancel=new CancellationTokenSource();
-        var slow=new ServerLatencyProbe((_,_)=>Task.FromResult(new[]{IPAddress.Loopback}),async(_,_,ct)=>{await Task.Delay(Timeout.Infinite,ct);return 1;});
+        var slow=new ServerLatencyProbe(async(_,ct)=>{await Task.Delay(Timeout.Infinite,ct);return 1;});
         var pending=Enumerable.Range(0,20).Select(_=>slow.MeasureAsync(Node(),cancel.Token)).ToArray();cancel.Cancel();
         try{await Task.WhenAll(pending);throw new Exception("Cancellation ignored");}catch(OperationCanceledException){}
         Check(pending.All(t=>t.IsCanceled),"Cancellation stops both running probes and queued servers");
-        var model=Node();model.BeginLatencyCheck();model.CompleteLatencyCheck(new(ServerLatencyMethod.Tcp,42,DateTime.UtcNow,"fixture"));
+        var model=Node();model.BeginLatencyCheck();model.CompleteLatencyCheck(new(42,DateTime.UtcNow,"fixture"));
         string serialized=JsonSerializer.Serialize(model);
         Check(!serialized.Contains("Latency") && !serialized.Contains("ProtocolCaption"),"Runtime latency is excluded from subscription caches");
-        if(Environment.GetEnvironmentVariable("PROSTOKVN_LATENCY_LIVE_TEST")=="1")
-        {
-            var live=await new ServerLatencyProbe().MeasureAsync(Node(host:"www.microsoft.com"));
-            Check(live.Method==ServerLatencyMethod.Tcp && live.Milliseconds>=1,"Real HTTPS endpoint returns RTT on the current network");
-            Console.WriteLine("LIVE_TCP_RTT_MS="+live.Milliseconds);
-        }
         TestUi();
         Console.WriteLine("ALL_SERVER_LATENCY_TESTS_PASS");
     }
@@ -93,8 +81,10 @@ public static class ServerLatencyTests
                 Set("nodes",nodes);var box=Get<ComboBox>("ServerBox");box.ItemsSource=nodes;box.SelectedIndex=0;Invoke("UpdateConnectionUi");
                 var originalSettings=File.ReadAllText(Path.Combine(UserStore.Home,"settings.json"));
                 int networkCalls=0;
-                w.LatencyProbeOverride=new ServerLatencyProbe((_,_)=>Task.FromResult(new[]{IPAddress.Loopback}),
-                    async(_,_,ct)=>{Interlocked.Increment(ref networkCalls);await Task.Delay(75,ct);return 83;},async(_,ct)=>{await Task.Delay(50,ct);return null;});
+                w.LatencyProbeOverride=new ServerLatencyProbe(async(node,ct)=>{
+                    Interlocked.Increment(ref networkCalls);await Task.Delay(75,ct);
+                    return node==nodes[2] || node==nodes[3] ? null : 83;
+                });
                 Pump();Check(networkCalls==0,"Opening the server list never starts probes automatically");
                 Click("PingSelectedButton");Until(()=>nodes[0].Latency!=null,"Selected server gets a measurement");
                 Check(Children<TextBlock>(box).Any(t=>t.Text=="83 мс"),"Closed dropdown shows the selected server RTT");
@@ -108,25 +98,24 @@ public static class ServerLatencyTests
                 Check(box.SelectedIndex==0 && box.IsDropDownOpen,"Row ping preserves selected server and keeps dropdown open");
                 Click("PingAllButton");Check(Get<Button>("PingAllButton").Content.ToString()=="Остановить","Batch check exposes cancellation");
                 Until(()=>nodes.All(n=>n.Latency!=null) && Get<Button>("PingAllButton").Content.ToString()=="Проверить все","Batch finishes and restores its action");
-                Check(nodes[2].LatencyText=="Нет ответа" && nodes[2].LatencyDescription.Contains("ICMP"),"Missing ICMP response is labeled without claiming VPN failure");
+                Check(nodes[2].LatencyText=="Нет ответа" && nodes[2].LatencyDescription.Contains("HTTPS"),"The list shows no response for an unsuccessful HTTPS measurement");
                 Save((FrameworkElement)popup.Child,"02-dropdown-latency-light");box.IsDropDownOpen=false;
                 Save(w,"03-home-all-measured-light");
                 Invoke("ApplyTheme",ThemeManager.Dark,false);w.Width=w.MinWidth;w.Height=w.MinHeight;Pump();
                 Save(w,"04-home-latency-dark-minimum");box.IsDropDownOpen=true;Pump();Save((FrameworkElement)popup.Child,"05-dropdown-latency-dark");box.IsDropDownOpen=false;
-                foreach(string name in new[]{"PingSelectedButton","PingAllButton","ServerLatencyHint","ServerBox","ModeBox"})
+                foreach(string name in new[]{"PingSelectedButton","PingAllButton","ServerLatencyHint","ServerBox"})
                 {
                     ((FrameworkElement)w.FindName(name)).BringIntoView();Pump();
                     var element=Get<FrameworkElement>(name);var bounds=element.TransformToAncestor(w).TransformBounds(new Rect(element.RenderSize));
                     Check(bounds.Top>=0 && bounds.Bottom<w.ActualHeight && bounds.Right<w.ActualWidth,name+" fits the minimum window");
                 }
-                w.LatencyProbeOverride=new ServerLatencyProbe((_,_)=>Task.FromResult(new[]{IPAddress.Loopback}),
-                    async(_,_,ct)=>{await Task.Delay(Timeout.Infinite,ct);return 1;},async(_,ct)=>{await Task.Delay(Timeout.Infinite,ct);return 1;});
+                w.LatencyProbeOverride=new ServerLatencyProbe(async(_,ct)=>{await Task.Delay(Timeout.Infinite,ct);return 1;});
                 Click("PingAllButton");Click("PingAllButton");Until(()=>nodes.All(n=>!n.IsLatencyChecking) && Get<Button>("PingAllButton").Content.ToString()=="Проверить все","Cancel stops all row indicators");
                 Check(nodes[0].Latency?.Milliseconds==83,"Cancellation retains previous measurements");
                 Check(box.SelectedIndex==0 && File.ReadAllText(Path.Combine(UserStore.Home,"settings.json"))==originalSettings,"Probes preserve server selection and saved settings");
                 Check(!((VpnCore)typeof(MainWindow).GetField("core",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(w)!).IsRunning,"Pinging does not start the VPN core");
                 var delayed=new TaskCompletionSource<int?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                w.LatencyProbeOverride=new ServerLatencyProbe((_,_)=>Task.FromResult(new[]{IPAddress.Loopback}),(_,_,_)=>delayed.Task);
+                w.LatencyProbeOverride=new ServerLatencyProbe((_,_)=>delayed.Task);
                 Click("PingSelectedButton");Invoke("ResetServerLatencySession");delayed.SetResult(7);
                 Until(()=>!nodes[0].IsLatencyChecking,"A subscription rebind releases old checking state");
                 Check(nodes[0].Latency?.Milliseconds==83,"Stale response after rebind cannot overwrite previous RTT");
