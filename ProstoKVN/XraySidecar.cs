@@ -68,8 +68,8 @@ public sealed class XraySidecar : IDisposable
         var balancers = routing["balancers"] as JsonArray;
         // Honor an original default route, including a subscription balancer.
         // Destination-specific rules are owned by Mihomo in the local client.
-        JsonObject? originalDefault = (routing["rules"] as JsonArray)?
-            .OfType<JsonObject>().FirstOrDefault(r => r.All(p =>
+        var originalRules = (routing["rules"] as JsonArray)?.OfType<JsonObject>().ToList() ?? new();
+        JsonObject? originalDefault = originalRules.FirstOrDefault(r => r["inboundTag"] == null && r.All(p =>
                 p.Key is "type" or "network" or "inboundTag" or "outboundTag" or "balancerTag")
                 && (r["network"] == null || r["network"]!.ToString() is "tcp,udp" or "udp,tcp"));
         string outboundTag = originalDefault?["outboundTag"]?.ToString() ?? "";
@@ -96,7 +96,13 @@ public sealed class XraySidecar : IDisposable
             }
             route["outboundTag"] = tag;
         }
-        routing["rules"] = new JsonArray(route);
+        var localRules = new JsonArray(route);
+        var loopTags = outbounds.OfType<JsonObject>().Where(o => o["protocol"]?.ToString() == "loopback")
+            .Select(o => o["settings"]?["inboundTag"]?.ToString()).OfType<string>().ToHashSet();
+        foreach (var rule in originalRules)
+            if (rule["inboundTag"] is JsonArray { Count: > 0 } tags && tags.All(t => loopTags.Contains(t?.ToString() ?? "")))
+                localRules.Add(rule.DeepClone());
+        routing["rules"] = localRules;
         routing["domainStrategy"] ??= "AsIs";
         if (config["routing"] == null) config["routing"] = routing;
         return config;

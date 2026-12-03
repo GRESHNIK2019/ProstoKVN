@@ -16,9 +16,17 @@ public sealed class SubscriptionProfile
     public string DetectedFormat { get; set; } = "Не определён";
     public int NodeCount { get; set; }
     public DateTime? LastUpdatedUtc { get; set; }
+    public SubscriptionUsage? Usage { get; set; }
     public bool Enabled { get; set; } = true;
     [System.Text.Json.Serialization.JsonIgnore]
     public string Url => UserStore.DecryptUrl(ProtectedUrl);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string TrafficText => Usage?.TrafficText ?? "Лимит: нет данных   ·   Потрачено: нет данных";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ExpiryText => Usage?.ExpiryText(DateTimeOffset.UtcNow) ?? "Срок: нет данных";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string UsageUpdatedText => Usage != null && LastUpdatedUtc is DateTime updated
+        ? $"Данные провайдера на {updated.ToLocalTime():dd.MM.yyyy HH:mm}" : "";
     public override string ToString() => $"{Name}   ·   {NodeCount} серверов   ·   {DetectedFormat}";
 }
 
@@ -100,6 +108,7 @@ public static class SubscriptionProfileStore
                 while (!names.Add(display)) display = baseName + " #" + ++suffix;
                 var copied = new ProxyNode {
                     Name = display,
+                    SubscriptionId = profile.Id,
                     NativeXrayConfig = node.NativeXrayConfig,
                     Values = new Dictionary<string, object?>(node.Values) { ["name"] = display }
                 };

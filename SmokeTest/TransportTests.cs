@@ -4,6 +4,39 @@ public static class TransportTests
 {
     public static void Run()
     {
+        var auto = new ProxyNode
+        {
+            Name = "Авто выбор", Values = new()
+            {
+                ["type"] = "ss", ["server"] = "auto.example.test", ["port"] = 443,
+                ["cipher"] = "chacha20-ietf-poly1305", ["password"] = "fixture"
+            }
+        };
+        var autoConfig = SingBoxSidecar.BuildConfig(auto);
+        var outbound = (Dictionary<string, object?>)((object[])autoConfig["outbounds"]!)[0];
+        if (!Equals(outbound["domain_resolver"], "bootstrap") || !autoConfig.ContainsKey("dns"))
+            throw new Exception("Hostname-based Shadowsocks must resolve its upstream outside TUN");
+        auto.Values["server"] = "192.0.2.1";
+        if (SingBoxSidecar.BuildConfig(auto).ContainsKey("dns"))
+            throw new Exception("IP-based Shadowsocks must not require a bootstrap lookup");
+
+        var fallback = new ProxyNode
+        {
+            Name = "YouTube", Values = new()
+            {
+                ["name"] = "YouTube", ["type"] = "socks5", ["server"] = "127.0.0.1", ["port"] = 18888
+            }
+        };
+        auto.Values["name"] = auto.Name;
+        var chosen = VpnCore.BuildConfig(new[] { fallback, auto }, Array.Empty<RouteRule>(),
+            new AppSettings { Mode = "smart", SelectedNode = auto.Name }, useSingBoxSidecar: true);
+        var profile = (Dictionary<string, object?>)chosen["profile"]!;
+        var group = (Dictionary<string, object?>)((object[])chosen["proxy-groups"]!)[0];
+        var proxies = (Dictionary<string, object?>[])chosen["proxies"]!;
+        if (!Equals(profile["store-selected"], false) || !Equals(group["default-selected"], auto.Name)
+            || !Equals(proxies[1]["port"], SingBoxSidecar.SocksPort))
+            throw new Exception("A provider profile picked in the app replaces any previous core selection");
+
         var node = new ProxyNode { Name = "TEST", Values = new() {
             ["name"] = "TEST", ["type"] = "socks5", ["server"] = "127.0.0.1", ["port"] = 18888 } };
         foreach (var mode in new[] { "smart", "vpn", "direct" })

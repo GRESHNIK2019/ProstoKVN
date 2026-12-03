@@ -53,9 +53,7 @@ public static class JsonSubscription
             var node = ConvertOutbound(config, proxy);
             if (node != null)
             {
-                // Preserve only the selected native proxy outbound, not imported DNS,
-                // reverse proxy, inbound listeners, default routes or balancers.
-                node.NativeXrayConfig = JsonSerializer.Serialize(new { outbounds = new[] { proxy } });
+                node.NativeXrayConfig = BuildNativeProfile(config, proxy);
                 list.Add(node);
             }
         }
@@ -69,6 +67,37 @@ public static class JsonSubscription
         }
         return list;
     }
+    private static string BuildNativeProfile(JsonElement config, JsonElement proxy)
+    {
+        var routing = Prop(config, "routing");
+        var groups = Prop(routing, "balancers");
+        var rules = Prop(routing, "rules");
+        if (groups.ValueKind != JsonValueKind.Array || rules.ValueKind != JsonValueKind.Array)
+            return JsonSerializer.Serialize(new { outbounds = new[] { proxy } });
+
+        var defaultRule = rules.EnumerateArray().LastOrDefault(r =>
+            !Has(r, "inboundTag") && Str(r, "network") is "" or "tcp,udp" or "udp,tcp"
+            && r.EnumerateObject().All(p => p.Name is "type" or "network" or "balancerTag")
+            && groups.EnumerateArray().Any(g => Str(g, "tag") == Str(r, "balancerTag") && Has(r, "balancerTag")));
+        if (defaultRule.ValueKind != JsonValueKind.Object)
+            return JsonSerializer.Serialize(new { outbounds = new[] { proxy } });
+
+        var outbounds = Prop(config, "outbounds").EnumerateArray().Where(o =>
+            Str(o, "protocol") is "vless" or "vmess" or "trojan" or "shadowsocks" or "hysteria" or "loopback").ToArray();
+        var loopTags = outbounds.Where(o => Str(o, "protocol") == "loopback")
+            .Select(o => Str(Prop(o, "settings"), "inboundTag")).Where(t => t.Length > 0).ToHashSet();
+        var loopRules = rules.EnumerateArray().Where(r => Prop(r, "inboundTag").ValueKind == JsonValueKind.Array
+            && Prop(r, "inboundTag").GetArrayLength() > 0
+            && Prop(r, "inboundTag").EnumerateArray().All(t => t.ValueKind == JsonValueKind.String && loopTags.Contains(t.GetString()!))
+            && r.EnumerateObject().All(p => p.Name is "type" or "network" or "inboundTag" or "balancerTag" or "outboundTag"));
+        var result = new Dictionary<string, object?> {
+            ["outbounds"] = outbounds, ["routing"] = new { balancers = groups, rules = loopRules.Append(defaultRule) }
+        };
+        foreach (string key in new[] { "observatory", "burstObservatory" })
+            if (Prop(config, key).ValueKind == JsonValueKind.Object) result[key] = Prop(config, key);
+        return JsonSerializer.Serialize(result);
+    }
+
     private static ProxyNode? ConvertOutbound(JsonElement config, JsonElement outbound)
     {
         var settings = Prop(outbound, "settings");

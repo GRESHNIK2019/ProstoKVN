@@ -16,6 +16,8 @@ namespace ProstoKVN;
 /// </summary>
 public static class SubscriptionTransport
 {
+    internal sealed record Download(string Content, SubscriptionUsage? Usage = null);
+
     public const int MaxResponseBytes = 8 * 1024 * 1024;
     private static readonly HttpClient Direct = CreateDirect();
     private static readonly HttpClient ThroughVpn = CreateVpn();
@@ -61,13 +63,13 @@ public static class SubscriptionTransport
             or OperationCanceledException) { return false; }
     }
 
-    private static async Task<string> FetchAsync(string url, bool vpn)
+    private static async Task<Download> FetchAsync(string url, bool vpn)
     {
-        if (TestFetch is { } callback) return await callback(vpn, url);
+        if (TestFetch is { } callback) return new(await callback(vpn, url));
         return await FetchHttpAsync(url, vpn, RequiresHardwareIdentity(url));
     }
 
-    private static async Task<string> FetchHttpAsync(string url, bool vpn, bool includeDevice)
+    private static async Task<Download> FetchHttpAsync(string url, bool vpn, bool includeDevice)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         var version = typeof(SubscriptionTransport).Assembly.GetName().Version;
@@ -106,10 +108,14 @@ public static class SubscriptionTransport
                 throw new InvalidOperationException("Подписка слишком большая (более 8 МБ).");
             buffer.Write(block, 0, read);
         }
-        return Encoding.UTF8.GetString(buffer.ToArray());
+        var usage = response.Headers.TryGetValues("subscription-userinfo", out var values)
+            ? SubscriptionUsage.Parse(values) : null;
+        return new(Encoding.UTF8.GetString(buffer.ToArray()), usage);
     }
 
-    public static async Task<string> GetStringAsync(string url)
+    public static async Task<string> GetStringAsync(string url) => (await GetAsync(url)).Content;
+
+    internal static async Task<Download> GetAsync(string url)
     {
         if (!SubscriptionImporter.IsValidUrl(url))
             throw new InvalidOperationException("Нужна корректная HTTPS-ссылка подписки.");

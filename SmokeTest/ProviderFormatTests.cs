@@ -187,6 +187,27 @@ public static class ProviderFormatTests
                 "Native VPN endpoint "+i+" resolves independently of TUN Fake-IP DNS");
             await CheckCore(nodes[i],false);
         }
+        var group = source[0]!.DeepClone().AsObject();
+        var primary = group["outbounds"]![1]!.DeepClone();
+        primary["tag"] = "edge-a";
+        var secondary = primary.DeepClone();
+        secondary["tag"] = "edge-b";
+        group["outbounds"] = new JsonArray(primary, secondary,
+            JsonNode.Parse("""{"tag":"retry","protocol":"loopback","settings":{"inboundTag":"retry-in"}}"""));
+        group["routing"] = JsonNode.Parse("""
+            {"balancers":[{"tag":"auto","selector":["edge-"],"fallbackTag":"retry"}],
+             "rules":[{"type":"field","inboundTag":["retry-in"],"outboundTag":"edge-b"},
+                      {"type":"field","network":"tcp,udp","balancerTag":"auto"}]}
+            """);
+        group["burstObservatory"] = JsonNode.Parse("""{"subjectSelector":["edge-"]}""");
+        var selectedGroup = JsonSubscription.ParseContent(group.ToJsonString()).Single();
+        var selectedConfig = XraySidecar.BuildConfig(selectedGroup.NativeXrayConfig!);
+        Check(selectedConfig["outbounds"]!.AsArray().Count == 3 && selectedConfig["burstObservatory"] != null
+            && selectedConfig["routing"]!["rules"]![0]!["balancerTag"]!.ToString() == "auto"
+            && selectedConfig["routing"]!["rules"]![1]!["inboundTag"]![0]!.ToString() == "retry-in"
+            && selectedConfig["inbounds"]!.AsArray().Count == 1
+            && selectedConfig["inbounds"]![0]!["listen"]!.ToString() == "127.0.0.1",
+            "A provider auto profile keeps its candidates, health checks and fallback after import");
         Check(nodes[1].Values["tls"] is true && nodes[1].Values["servername"]?.ToString()=="grpc-front.example",
             "Trojan TLS metadata is retained for fallback configuration checks");
         Check(EngineSelector.Choose(new ProxyNode{Values=new(){["type"]="hysteria2"}})==TunnelEngine.SingBox,
@@ -228,7 +249,7 @@ public static class ProviderFormatTests
                 jsonIds.Add(request.Headers.GetValues("x-hwid").Single());
                 return Task.FromResult(Response(request.RequestUri!.AbsolutePath.EndsWith("/json")?Native:baseLink,HttpStatusCode.OK,"x-hwid-active"));
             };
-            var imported=await SubscriptionImporter.LoadAsync(Url("native"));
+            var imported=await SubscriptionImporter.LoadAsync(Url("native") + "/profile");
             Check(imported.Nodes.Count==3 && imported.DetectedFormat=="Xray JSON" && jsonIds.Distinct().Count()==1,
                 "Importer negotiates /json with one stable device and retains all transport families");
             var variants=new List<ProxyNode>{nodes[1],new(){Name="Trojan alternate",Values=new(nodes[1].Values),

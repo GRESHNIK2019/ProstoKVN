@@ -99,6 +99,7 @@
         <ComboBox.ToolTip><StackPanel><TextBlock Text="{Binding SelectedItem,ElementName=ServerBox}" TextWrapping="Wrap" MaxWidth="310"/><TextBlock Text="{Binding Text,ElementName=ServerHint}" FontSize="11" Foreground="{DynamicResource TextMuted}" TextWrapping="Wrap" MaxWidth="310" Margin="0,5,0,0"/></StackPanel></ComboBox.ToolTip>
        </ComboBox>
       <TextBlock x:Name="ServerLatencyHint" Text="Отклик сервера по текущему маршруту" Style="{StaticResource FormHint}"/>
+      <TextBlock x:Name="ServerSubscriptionText" Style="{StaticResource FormHint}" Visibility="Collapsed"/>
 
       <TextBlock x:Name="ServerHint" Visibility="Collapsed"/>
      </StackPanel></Border>
@@ -163,6 +164,15 @@
                           Foreground="{DynamicResource ThemeFg66817C}"/>
                <TextBlock Text=" серверов" FontSize="11" Foreground="{DynamicResource ThemeFg66817C}"/>
               </StackPanel>
+              <TextBlock Text="{Binding TrafficText}" Style="{StaticResource FormHint}"/>
+              <TextBlock Text="{Binding ExpiryText}" Style="{StaticResource FormHint}"/>
+              <TextBlock Text="{Binding UsageUpdatedText}">
+               <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource FormHint}">
+                <Style.Triggers><DataTrigger Binding="{Binding UsageUpdatedText}" Value="">
+                 <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger></Style.Triggers>
+               </Style></TextBlock.Style>
+              </TextBlock>
              </StackPanel>
             </Grid>
            </Border>

@@ -14,7 +14,8 @@ public static class SubscriptionImporter
 {
     public const int MaxServersPerSubscription = 100;
     public sealed record Result(string SubscriptionUrl, List<ProxyNode> Nodes,
-        string Summary, string DetectedFormat = "auto", bool ServerLimitReached = false);
+        string Summary, string DetectedFormat = "auto", bool ServerLimitReached = false,
+        SubscriptionUsage? Usage = null);
 
     public static bool IsValidUrl(string input)
     {
@@ -63,27 +64,37 @@ public static class SubscriptionImporter
         var formats = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         bool limitReached = false;
+        bool loadedNativeProfile = false;
+        SubscriptionUsage? usage = null;
         foreach (string endpoint in endpoints.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             try
             {
-                string content = await SubscriptionTransport.GetStringAsync(endpoint);
+                var download = await SubscriptionTransport.GetAsync(endpoint);
+                string content = download.Content;
+                var endpointUsage = download.Usage;
                 // HWID-enabled Remnawave subscriptions expose native Xray JSON
                 // at /json. Keep this client's own UA and the same device ID.
                 var uri = new Uri(endpoint);
                 if (format is "auto" or "xray" && SubscriptionTransport.RequiresHardwareIdentity(endpoint)
-                    && uri.AbsolutePath.Trim('/').Split('/').Length == 1
                     && !uri.AbsolutePath.EndsWith("/json", StringComparison.OrdinalIgnoreCase)
                     && !content.TrimStart().StartsWith("[") && !content.TrimStart().StartsWith("{"))
                 {
                     var jsonUri = new UriBuilder(uri) { Path = uri.AbsolutePath.TrimEnd('/') + "/json" };
                     try
                     {
-                        string native = await SubscriptionTransport.GetStringAsync(jsonUri.Uri.AbsoluteUri);
+                        var nativeDownload = await SubscriptionTransport.GetAsync(jsonUri.Uri.AbsoluteUri);
+                        string native = nativeDownload.Content;
                         if (native.TrimStart().StartsWith("[") || native.TrimStart().StartsWith("{"))
                         {
                             var nativeParsed = UniversalSubscriptionParser.Parse(native, "xray");
-                            if (nativeParsed.Nodes.Count > 0) content = native;
+                            if (nativeParsed.Nodes.Count > 0)
+                            {
+                                SubscriptionAccessException.CheckPlaceholderNodes(nativeParsed.Nodes);
+                                content = native;
+                                loadedNativeProfile = true;
+                                endpointUsage ??= nativeDownload.Usage;
+                            }
                         }
                     }
                     catch (SubscriptionAccessException) { throw; }
@@ -91,6 +102,7 @@ public static class SubscriptionImporter
                 }
                 var parsed = UniversalSubscriptionParser.Parse(content, format);
                 SubscriptionAccessException.CheckPlaceholderNodes(parsed.Nodes);
+                if (parsed.Nodes.Count > 0) usage ??= endpointUsage;
                 formats.Add(parsed.Format);
                 foreach (var node in parsed.Nodes)
                 {
@@ -109,7 +121,7 @@ public static class SubscriptionImporter
                 if (endpoints.Length == 1) throw new InvalidOperationException(
                     "Подписка недоступна или не содержит совместимых серверов. Проверь HTTPS-ссылку и формат.");
             }
-            if (limitReached) break;
+            if (limitReached || loadedNativeProfile) break;
         }
         if (nodes.Count == 0)
             throw new InvalidOperationException(
@@ -124,7 +136,7 @@ public static class SubscriptionImporter
         }
         string detected = string.Join(" + ", formats.OrderBy(x => x));
         return new(url, nodes, $"{nodes.Count} серверов • {detected}"
-            + (limitReached ? $" • добавлены первые {MaxServersPerSubscription}" : ""), detected, limitReached);
+            + (limitReached ? $" • добавлены первые {MaxServersPerSubscription}" : ""), detected, limitReached, usage);
     }
 
     internal static string NodeKey(ProxyNode node)

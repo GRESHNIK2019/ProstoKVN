@@ -97,7 +97,52 @@ public static class SubscriptionTransportTests
             "HTTP 403 not bypassed or retried as a TLS failure");
         SubscriptionTransport.TestFetch = null;
         SubscriptionTransport.TestVpnAvailable = null;
+        await UsageMetadataAsync();
         Console.WriteLine("ALL_SUBSCRIPTION_TRANSPORT_TESTS_PASS");
+    }
+
+    private static async Task UsageMetadataAsync()
+    {
+        const string url = "https://usage.test.invalid/profile";
+        const long gib = 1024L * 1024 * 1024;
+        var now = new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
+        long expiry = now.AddDays(2).AddHours(1).ToUnixTimeSeconds();
+        SubscriptionTransport.TestVpnAvailable = () => Task.FromResult(false);
+        SubscriptionTransport.TestSend = (_, _) =>
+        {
+            var response = new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("vless://11111111-1234-4567-89ab-111111111111@server.test.invalid:443#VPN")
+            };
+            response.Headers.TryAddWithoutValidation("Subscription-Userinfo",
+                $"upload={gib}; download={2 * gib}; total={10 * gib}; expire={expiry}");
+            return Task.FromResult(response);
+        };
+        try
+        {
+            var imported = await SubscriptionImporter.LoadAsync(url);
+            Check(imported.Usage is { } usage && usage.Upload == gib && usage.Download == 2 * gib
+                && usage.TrafficText.Contains("Лимит: 10 ГБ") && usage.TrafficText.Contains("Потрачено: 3 ГБ")
+                && usage.ExpiryText(now).StartsWith("Осталось: 3 дня"),
+                "Subscription headers reach the importer with summed traffic and rounded days");
+            Check(imported.Usage!.ExpiryText(now.AddDays(3)) == "Срок подписки истёк",
+                "A saved subscription becomes expired when its deadline passes");
+            var profile = new SubscriptionProfile { ProtectedUrl = UserStore.EncryptUrl(url), Usage = imported.Usage };
+            SubscriptionProfileStore.Save(new[] { profile });
+            Check(SubscriptionProfileStore.Load(new AppSettings()).Single().Usage == imported.Usage,
+                "Subscription traffic and expiry survive offline startup");
+            var unlimited = SubscriptionUsage.Parse(new[] { "total=0; expire=0; upload=-1; download=0" })!;
+            Check(unlimited.TrafficText.Contains("без лимита") && unlimited.TrafficText.Contains("Потрачено: нет данных")
+                && unlimited.ExpiryText(now).Contains("бессрочно"),
+                "Explicit unlimited values and missing or malformed counters are distinct");
+            Check(SubscriptionUsage.Parse(new[] { "expire=9223372036854775807; total=!" }) == null,
+                "Malformed metadata cannot invalidate the subscription");
+        }
+        finally
+        {
+            SubscriptionTransport.TestSend = null;
+            SubscriptionTransport.TestVpnAvailable = null;
+        }
     }
 
     public static async Task SeedSavedCacheAsync()

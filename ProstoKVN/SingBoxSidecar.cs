@@ -106,7 +106,7 @@ public sealed class SingBoxSidecar : IDisposable
         }
         else throw new NotSupportedException("sing-box не выбран для этого протокола.");
 
-        return new Dictionary<string, object?>
+        var config = new Dictionary<string, object?>
         {
             ["log"] = new Dictionary<string, object?> { ["level"] = "warn" },
             ["inbounds"] = new object[] {
@@ -121,6 +121,20 @@ public sealed class SingBoxSidecar : IDisposable
                 ["auto_detect_interface"] = true
             }
         };
+        if (!IPAddress.TryParse(host, out _))
+        {
+            // Resolve the outer endpoint independently of the TUN's fake-IP DNS.
+            config["dns"] = new Dictionary<string, object?>
+            {
+                ["servers"] = new object[]
+                {
+                    new Dictionary<string, object?> { ["type"] = "https", ["tag"] = "bootstrap", ["server"] = "1.1.1.1" }
+                },
+                ["final"] = "bootstrap"
+            };
+            outbound["domain_resolver"] = "bootstrap";
+        }
+        return config;
     }
 
     public async Task StartAsync(ProxyNode node)

@@ -31,7 +31,7 @@ public sealed class VpnCore : IDisposable
     {
         if (controllerPort is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(controllerPort));
         this.controllerPort = controllerPort;
-        api = new HttpClient(apiHandler ?? new HttpClientHandler()) { Timeout = TimeSpan.FromSeconds(7) };
+        api = new HttpClient(apiHandler ?? new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(7) };
         xray.OnLog += line => OnLog?.Invoke(line);
         singBox.OnLog += line => OnLog?.Invoke(line);
     }
@@ -160,6 +160,7 @@ public sealed class VpnCore : IDisposable
             ["bind-address"] = "127.0.0.1",
             ["mode"] = "rule",
             ["log-level"] = "info",
+            ["profile"] = new Dictionary<string, object?> { ["store-selected"] = false },
             ["ipv6"] = enableIpv6,
             ["find-process-mode"] = "strict",
             ["external-controller"] = $"127.0.0.1:{ApiPort}",
@@ -204,7 +205,7 @@ public sealed class VpnCore : IDisposable
                 : n.Values).ToArray(),
             ["proxy-groups"] = new object[]
             {
-                new Dictionary<string, object?> { ["name"] = "VEGA", ["type"] = "select", ["proxies"] = new[] { selected }.Concat(names.Where(n => n != selected)).ToArray() }
+                new Dictionary<string, object?> { ["name"] = "VEGA", ["type"] = "select", ["default-selected"] = selected, ["proxies"] = new[] { selected }.Concat(names.Where(n => n != selected)).ToArray() }
             }.Concat(probeGroups.Select((alias, index) => (object)new Dictionary<string, object?>
             {
                 ["name"] = alias, ["type"] = "select", ["proxies"] = new[] { nodes[index].Name }

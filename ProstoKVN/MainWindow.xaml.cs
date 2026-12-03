@@ -17,9 +17,11 @@ public partial class MainWindow : Window
     private bool monitorBusy;
     private int monitorTicks;
     private bool vpnExitVerified;
-    private bool vpnVerificationBusy;
+    private int? verifyingRevision;
     private DateTime lastVpnVerificationUtc = DateTime.MinValue;
     private int connectionRevision;
+    private bool vpnVerificationBusy => verifyingRevision == connectionRevision;
+    private bool rebindingServers;
     private readonly SmartRouteLearner learner = new();
     private readonly DispatcherTimer learnTimer = new() { Interval = TimeSpan.FromSeconds(7) };
     private readonly DispatcherTimer learnedRulesBatchTimer = new()
@@ -288,6 +290,10 @@ public partial class MainWindow : Window
         ConnectButton.SetResourceReference(Control.BorderBrushProperty,
             active || desired ? "BorderStrong" : "AccentSolid");
         UpdateRoutingUi();
+        var serverProfile = profiles.FirstOrDefault(p => p.Id == (ServerBox.SelectedItem as ProxyNode)?.SubscriptionId);
+        ServerSubscriptionText.Visibility = serverProfile == null ? Visibility.Collapsed : Visibility.Visible;
+        ServerSubscriptionText.Text = serverProfile == null ? "" : $"{serverProfile.TrafficText}   ·   {serverProfile.ExpiryText}";
+        ServerSubscriptionText.ToolTip = serverProfile?.Usage != null ? serverProfile.UsageUpdatedText : null;
         ServerHint.Text = nodes.Count == 0 ? "Нет серверов. Добавьте или обновите подписку."
             : active ? "При выборе другого сервера соединение переключится автоматически."
             : "Этот сервер будет использован при подключении.";
@@ -596,8 +602,7 @@ public partial class MainWindow : Window
             .Select(p => (p, (IReadOnlyList<ProxyNode>)profileNodes[p.Id])));
         nodes = merged;
         // Rebinding the list must never cause a VPN reconnect on its own.
-        bool wasImporting = importing;
-        importing = true;
+        rebindingServers = true;
         try
         {
             ServerBox.ItemsSource = null;
@@ -608,7 +613,7 @@ public partial class MainWindow : Window
             RefreshNodeChoices();
             UpdateEngineInfo();
         }
-        finally { importing = wasImporting; }
+        finally { rebindingServers = false; }
         UpdateLatencyUi();
         ImportSummary.Text = $"{profiles.Count} подписок • {nodes.Count} серверов";
         UpdateConnectionUi();
@@ -622,6 +627,7 @@ public partial class MainWindow : Window
         profile.NodeCount = limited.Count;
         profile.LastUpdatedUtc = DateTime.UtcNow;
         profile.DetectedFormat = imported.DetectedFormat;
+        profile.Usage = imported.Usage;
         if (persist)
         {
             SubscriptionProfileStore.Save(profiles);
@@ -926,16 +932,17 @@ public partial class MainWindow : Window
         }
         catch (Exception ex)
         {
+            if (revision != connectionRevision || isWindowClosing) return;
             StatusLabel.Text = "Не удалось подключиться";
             AppendLog("Ошибка запуска: " + ex.Message);
             ClientDialog.Show(this,ex.Message, "ProstoKVN", MessageBoxButton.OK, MessageBoxImage.Error);
         }
-        finally { connectionBusy = false; ConnectButton.IsEnabled = true; UpdateConnectionUi(); }
+        finally { FinishConnectionOperation(revision); }
     }
     private async void Disconnect_Click(object sender, RoutedEventArgs e)
     {
         if (qualityActive) StopQualityDiagnostics();
-        ++connectionRevision;
+        int revision = ++connectionRevision;
         vpnExitVerified = false;
         consecutiveFailedVpnChecks = 0;
         recovery.Disable();
@@ -949,7 +956,7 @@ public partial class MainWindow : Window
         UdpText.Text = "UDP: нет данных";
         StatusLabel.Text = "Не подключено";
         StatusLabel.SetResourceReference(TextBlock.ForegroundProperty, "ThemeFg193B3E");
-        UpdateConnectionUi();
+        FinishConnectionOperation(revision);
         AppendLog("Подключение остановлено, прежний системный прокси восстановлен.");
     }
     private void TunStack_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -989,25 +996,42 @@ public partial class MainWindow : Window
         if (!IsLoaded || ServerBox.SelectedItem == null) return;
         UpdateEngineInfo();
         Persist();
-        if (core.IsRunning && !importing) _ = ReconnectForSelectionAsync();
+        UpdateConnectionUi();
+        if (!rebindingServers && recovery.Desired) _ = ReconnectForSelectionAsync();
     }
     private async Task ReconnectForSelectionAsync()
     {
+        int revision = ++connectionRevision;
         connectionBusy = true;
         UpdateConnectionUi();
         try
         {
             ConnectButton.IsEnabled = false;
-            int revision = ++connectionRevision;
             vpnExitVerified = false;
             consecutiveFailedVpnChecks = 0;
             if (!await StartCoreForRevisionAsync(revision)) return;
             learner.ResetExitCountries();
             await VerifyConnectedAsync();
-            AppendLog("Сервер переключён: " + settings.SelectedNode);
+            if (revision == connectionRevision)
+                AppendLog("Выбран сервер: " + settings.SelectedNode);
         }
-        catch (Exception ex) { StatusLabel.Text = "Ошибка переключения"; AppendLog("Сбой переключения: " + ex.Message); }
-        finally { connectionBusy = false; ConnectButton.IsEnabled = true; UpdateConnectionUi(); }
+        catch (Exception ex)
+        {
+            if (revision == connectionRevision)
+            {
+                StatusLabel.Text = "Ошибка переключения";
+                AppendLog("Сбой переключения: " + ex.Message);
+            }
+        }
+        finally { FinishConnectionOperation(revision); }
+    }
+
+    private void FinishConnectionOperation(int revision)
+    {
+        if (revision != connectionRevision || isWindowClosing) return;
+        connectionBusy = false;
+        ConnectButton.IsEnabled = true;
+        UpdateConnectionUi();
     }
     private async Task VerifyConnectedAsync()
     {
@@ -1019,8 +1043,8 @@ public partial class MainWindow : Window
         }
         if (!core.IsRunning || vpnVerificationBusy) return;
 
-        vpnVerificationBusy = true;
         int revision = connectionRevision;
+        verifyingRevision = revision;
         if (!vpnExitVerified) StatusLabel.Text = "Проверяю VPN-выход...";
         try
         {
@@ -1058,8 +1082,10 @@ public partial class MainWindow : Window
             // Rate-limit failed checks. Never block normal network traffic.
             if (revision == connectionRevision)
                 lastVpnVerificationUtc = DateTime.UtcNow;
-            vpnVerificationBusy = false;
-            UpdateConnectionUi();
+            if (verifyingRevision == revision)
+                verifyingRevision = null;
+            if (revision == connectionRevision && !isWindowClosing)
+                UpdateConnectionUi();
         }
     }
     private void ScheduleLearnedRulesApply()
@@ -1154,7 +1180,7 @@ public partial class MainWindow : Window
     }
     private async Task MonitorTickAsync()
     {
-        if (monitorBusy || !recovery.Desired || nodes.Count == 0) return;
+        if (connectionBusy || monitorBusy || !recovery.Desired || nodes.Count == 0) return;
         monitorBusy = true;
         int monitorRevision = connectionRevision;
         try

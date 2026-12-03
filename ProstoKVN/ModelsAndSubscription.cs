@@ -15,6 +15,7 @@ public sealed class ProxyNode : System.ComponentModel.INotifyPropertyChanged
 {
     public string Name { get; set; } = "";
     public string? NativeXrayConfig { get; set; }
+    [JsonIgnore] public string? SubscriptionId { get; set; }
     public Dictionary<string, object?> Values { get; set; } = new();
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     [JsonIgnore] public ServerLatencyResult? Latency { get; private set; }

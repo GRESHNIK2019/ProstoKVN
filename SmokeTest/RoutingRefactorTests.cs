@@ -135,12 +135,14 @@ public static class RoutingRefactorTests
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true})!;
         typeof(VpnCore).GetField("process",Private)!.SetValue(core,process);
         var stdout=process.StandardOutput.ReadToEndAsync();var stderr=process.StandardError.ReadToEndAsync();
-        using var client=new HttpClient{BaseAddress=new Uri("http://127.0.0.1:"+apiPort),Timeout=TimeSpan.FromSeconds(2)};
+        using var client=new HttpClient(new HttpClientHandler { UseProxy=false })
+        { BaseAddress=new Uri("http://127.0.0.1:"+apiPort), Timeout=TimeSpan.FromSeconds(2) };
         client.DefaultRequestHeaders.Authorization=new("Bearer",secret);
         bool ready=false;
         for(int i=0;i<60 && !process.HasExited;i++)
         {
-            try{using var response=await client.GetAsync("/version");if(response.IsSuccessStatusCode){ready=true;break;}}catch(HttpRequestException){}
+            try{using var response=await client.GetAsync("/version");if(response.IsSuccessStatusCode){ready=true;break;}}
+            catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException){}
             await Task.Delay(100);
         }
         Check(ready,"Isolated live Mihomo API started");
