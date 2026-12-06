@@ -1,12 +1,12 @@
-# ProstoKVN / VEGA VPN — Windows client 0.36.2
+# ProstoKVN / VEGA VPN — Windows client 0.36.3
 
 Клиент для Windows 10/11 x64: WPF / .NET 10, Mihomo для маршрутизации, Xray и sing-box для совместимых транспортов. Существующие подписки и формат `routes.json` сохраняются.
 
 ## Скачать
 
-- [Установщик Windows x64](https://github.com/GRESHNIK2019/ProstoKVN/releases/download/v0.36.2/ProstoKVN-Setup-0.36.2-UNSIGNED.exe)
-- [Портативный ZIP](https://github.com/GRESHNIK2019/ProstoKVN/releases/download/v0.36.2/ProstoKVN-v0.36.2-win-x64.zip)
-- [Описание релиза и SHA-256](https://github.com/GRESHNIK2019/ProstoKVN/releases/tag/v0.36.2)
+- [Установщик Windows x64](https://github.com/GRESHNIK2019/ProstoKVN/releases/download/v0.36.3/ProstoKVN-Setup-0.36.3-UNSIGNED.exe)
+- [Портативный ZIP](https://github.com/GRESHNIK2019/ProstoKVN/releases/download/v0.36.3/ProstoKVN-v0.36.3-win-x64.zip)
+- [Описание релиза и SHA-256](https://github.com/GRESHNIK2019/ProstoKVN/releases/tag/v0.36.3)
 
 .NET включён в пакет. Цифровая подпись издателя отсутствует; установщик помечен `UNSIGNED`.
 
@@ -20,7 +20,7 @@
 
 Сайты сгруппированы по сервисам; IP и подсети находятся в отдельных группах. Группы и адреса отсортированы. Свёрнутые группы сохраняют своё состояние при обновлении списка, поиск раскрывает подходящую группу.
 
-Редактор правила открывается поверх списка. Можно вставить домен, HTTP(S)-ссылку, IP или CIDR; для приложения — имя процесса или полный путь к `.exe`. Для домена выбирается весь домен с поддоменами либо точный адрес. Название и отдельный сервер находятся в дополнительных параметрах. Escape закрывает редактор без сохранения.
+Редактор правила открывается поверх списка. Можно вставить домен, HTTP(S)-ссылку, IP или CIDR; для приложения — имя процесса или полный путь к `.exe`. Кнопка **Из процессов…** позволяет найти работающую программу по имени или пути и подставить полный путь в правило. Если программа не запущена или Windows не отдаёт путь к её процессу, используйте **Выбрать .exe…** или введите путь вручную. Для домена выбирается весь домен с поддоменами либо точный адрес. Название и отдельный сервер находятся в дополнительных параметрах. Escape закрывает редактор без сохранения.
 
 Кнопка **Пинг** показывает медиану трёх HTTPS-запросов к www.gstatic.com через профиль после установки соединения. **Проверить все** измеряет профили без переключения активного сервера. Если ответ получить не удалось, в списке появляется «Нет ответа».
 
@@ -86,12 +86,14 @@ $env:PROSTOKVN_ROUTING_REFACTOR_TEST = '1'
 
 Проверка группировки, поиска и трея: `PROSTOKVN_CLIENT_SHELL_TEST=1` с отдельным `PROSTOKVN_TEST_HOME`.
 
+Проверка выбора `.exe` из запущенных процессов: `PROSTOKVN_PROCESS_PICKER_TEST=1` с отдельным `PROSTOKVN_TEST_HOME`.
+
 Исходники маршрутизации: `ProstoKVN/RoutingPolicy.cs`, `HotRuleProviders.cs`, `VpnCore.cs`. Интерфейс правил: `MainWindow.Routing.cs` и `MainWindow.xaml`.
 
 ## Данные
 
 Настройки находятся в `%LOCALAPPDATA%\ProstoKVN`; старые данные `%LOCALAPPDATA%\VEGA VPN` импортируются без перезаписи новых настроек. URL подписок защищены DPAPI текущего пользователя Windows. `config.yaml` и файлы sidecar могут содержать данные подключения — не публикуйте их.
 
-Готовая локальная сборка: `dist/ProstoKVN-v0.36.2-win-x64/ProstoKVN.exe`. .NET включён в сборку.
+Готовая локальная сборка: `dist/ProstoKVN-v0.36.3-win-x64/ProstoKVN.exe`. .NET включён в сборку.
 
 Документация формата правил и API: [Mihomo routing](https://wiki.metacubex.one/en/config/rules/), [Mihomo API](https://wiki.metacubex.one/api/).

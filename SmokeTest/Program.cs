@@ -64,6 +64,11 @@ if (Environment.GetEnvironmentVariable("PROSTOKVN_APPLICATION_ROUTE_TEST") == "1
     await ApplicationRoutingTests.RunAsync();
     return;
 }
+if (Environment.GetEnvironmentVariable("PROSTOKVN_PROCESS_PICKER_TEST") == "1")
+{
+    ProcessPickerTests.Run();
+    return;
+}
 if (Environment.GetEnvironmentVariable("PROSTOKVN_MIHOMO_COMMA_TEST") == "1")
 {
     await MihomoCommaRulesTests.RunAsync();

@@ -493,8 +493,15 @@
      <TextBlock x:Name="RuleTargetKindLabel" Visibility="Collapsed"/>
      <ComboBox x:Name="RuleTargetKindBox" Visibility="Collapsed" SelectedIndex="0" SelectionChanged="RuleTargetKind_Changed"><ComboBoxItem Content="Сайт / IP" Tag="address"/><ComboBoxItem Content="Приложение" Tag="application"/></ComboBox>
      <TextBlock x:Name="RuleTargetCaption" Text="Адрес сайта или IP" Style="{StaticResource FieldLabel}"/>
-     <DockPanel LastChildFill="True"><Button x:Name="ChooseApplicationButton" DockPanel.Dock="Right" Content="Выбрать .exe…" Click="ChooseApplication_Click" Visibility="Collapsed" Style="{StaticResource TertiaryButton}" Margin="8,0,0,0"/><TextBox x:Name="DomainBox" TextChanged="DomainBox_TextChanged" AutomationProperties.Name="Сайт, IP-адрес или подсеть" ToolTip="Например: example.com, 8.8.8.8 или 1.2.3.0/24"/></DockPanel>
-     <TextBlock x:Name="ApplicationRuleHint" Visibility="Collapsed" Text="Введите имя процесса (chrome.exe) или выберите файл. Для всех соединений приложения включите TUN с правами администратора." Style="{StaticResource FormHint}"/>
+      <Grid>
+       <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+       <TextBox x:Name="DomainBox" TextChanged="DomainBox_TextChanged" AutomationProperties.Name="Сайт, IP-адрес или подсеть" ToolTip="Например: example.com, 8.8.8.8 или 1.2.3.0/24"/>
+       <StackPanel Grid.Column="1" Orientation="Horizontal">
+        <Button x:Name="ChooseProcessButton" Content="Из процессов…" Click="ChooseProcess_Click" Visibility="Collapsed" Style="{StaticResource TertiaryButton}" Margin="8,0,0,0"/>
+        <Button x:Name="ChooseApplicationButton" Content="Выбрать .exe…" Click="ChooseApplication_Click" Visibility="Collapsed" Style="{StaticResource TertiaryButton}" Margin="8,0,0,0"/>
+       </StackPanel>
+      </Grid>
+      <TextBlock x:Name="ApplicationRuleHint" Visibility="Collapsed" Text="Выберите запущенный процесс или файл .exe. Можно также ввести имя процесса (chrome.exe). Для всех соединений приложения включите TUN с правами администратора." Style="{StaticResource FormHint}"/>
      <TextBlock x:Name="RuleAddressHint" Text="Поддерживаются домены, IPv4, IPv6 и подсети CIDR." Style="{StaticResource FormHint}"/>
      <StackPanel x:Name="DomainScopeSection" Visibility="Collapsed" Margin="0,14,0,0">
       <TextBlock Text="Охват домена" Style="{StaticResource FieldLabel}"/>

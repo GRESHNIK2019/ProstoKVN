@@ -257,9 +257,9 @@ public partial class MainWindow
 
     private void RuleTargetKind_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (ChooseApplicationButton == null || DomainBox == null || ApplicationRuleHint == null) return;
+        if (ChooseApplicationButton == null || ChooseProcessButton == null || DomainBox == null || ApplicationRuleHint == null) return;
         bool application = IsApplicationRule;
-        ChooseApplicationButton.Visibility = ApplicationRuleHint.Visibility = application
+        ChooseProcessButton.Visibility = ChooseApplicationButton.Visibility = ApplicationRuleHint.Visibility = application
             ? Visibility.Visible : Visibility.Collapsed;
         RuleAddressHint.Visibility = application ? Visibility.Collapsed : Visibility.Visible;
         RuleTargetCaption.Text = application ? "Путь к приложению или имя процесса"
@@ -301,8 +301,18 @@ public partial class MainWindow
             CheckFileExists = true,
             Multiselect = false
         };
-        if (picker.ShowDialog(this) != true) return;
-        if (!RouteTarget.TryParseApplication(picker.FileName, out var target))
+        if (picker.ShowDialog(this) == true) SetApplicationTarget(picker.FileName);
+    }
+
+    private void ChooseProcess_Click(object sender, RoutedEventArgs e)
+    {
+        var picker = new ProcessPickerWindow(this);
+        if (picker.ShowDialog() == true && picker.SelectedPath is string path) SetApplicationTarget(path);
+    }
+
+    private void SetApplicationTarget(string path)
+    {
+        if (!RouteTarget.TryParseApplication(path, out var target, nameOnly: false))
         {
             ClientDialog.Show(this,"Этот путь нельзя использовать в правиле. Выберите .exe без запятых в пути.",
                 "ProstoKVN", MessageBoxButton.OK, MessageBoxImage.Warning);
@@ -310,7 +320,7 @@ public partial class MainWindow
         }
         DomainBox.Text = target.DisplayValue;
         if (string.IsNullOrWhiteSpace(RuleLabelBox.Text))
-            RuleLabelBox.Text = System.IO.Path.GetFileNameWithoutExtension(picker.FileName);
+            RuleLabelBox.Text = System.IO.Path.GetFileNameWithoutExtension(target.DisplayValue);
     }
     private void RulesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
