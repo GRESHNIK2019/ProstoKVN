@@ -1,0 +1,84 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+
+namespace VegaVpn;
+
+public sealed class XraySidecar : IDisposable
+{
+    public const int SocksPort = 16890;
+    private Process? process;
+    private readonly string tempConfig = Path.Combine(UserStore.Home, "xray-sidecar.json");
+    public event Action<string>? OnLog;
+    public static string Executable
+    {
+        get
+        {
+            var local = Path.Combine(AppContext.BaseDirectory, "core", "xray.exe");
+            if (File.Exists(local)) return local;
+            return Path.Combine("D:\\VEGACRMP_DEV\\tools\\vega_vpn_client", "core", "xray.exe");
+        }
+    }
+    public async Task StartAsync(string jsonConfig)
+    {
+        Stop();
+        if (!File.Exists(Executable)) throw new FileNotFoundException("Не найден Xray-core для VLESS Reality.", Executable);
+        UserStore.EnsureHome();
+        var config = JsonNode.Parse(jsonConfig)?.AsObject() ?? throw new FormatException("Неверная Xray-конфигурация.");
+        config["log"] = new JsonObject { ["loglevel"] = "warning" };
+        config["inbounds"] = new JsonArray(new JsonObject
+        {
+            ["tag"] = "vega-socks-in", ["listen"] = "127.0.0.1", ["port"] = SocksPort, ["protocol"] = "socks",
+            ["settings"] = new JsonObject { ["auth"] = "noauth", ["udp"] = true }
+        });
+        config["routing"] = new JsonObject
+        {
+            ["domainStrategy"] = "AsIs",
+            ["rules"] = new JsonArray(new JsonObject
+            {
+                ["type"] = "field",
+                ["inboundTag"] = new JsonArray("vega-socks-in"),
+                ["outboundTag"] = "proxy"
+            })
+        };
+        File.WriteAllText(tempConfig, config.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        var verify = Process.Start(new ProcessStartInfo(Executable)
+        {
+            Arguments = $"run -test -config \"{tempConfig}\"",
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true
+        }) ?? throw new InvalidOperationException("Не удалось проверить Xray.");
+        string err = await verify.StandardError.ReadToEndAsync();
+        string stdout = await verify.StandardOutput.ReadToEndAsync();
+        await verify.WaitForExitAsync();
+        if (verify.ExitCode != 0) throw new InvalidOperationException("Xray не принял конфигурацию. " + (err + stdout)[..Math.Min(450, (err + stdout).Length)]);
+        process = new Process { StartInfo = new ProcessStartInfo(Executable)
+        {
+            Arguments = $"run -config \"{tempConfig}\"",
+            CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardError = true, RedirectStandardOutput = true
+        }, EnableRaisingEvents = true };
+        process.OutputDataReceived += (_, e) => { if (e.Data != null) OnLog?.Invoke("Xray: " + e.Data); };
+        process.ErrorDataReceived += (_, e) => { if (e.Data != null) OnLog?.Invoke("Xray: " + e.Data); };
+        process.Start();
+        process.BeginErrorReadLine();
+        process.BeginOutputReadLine();
+        await Task.Delay(900);
+        if (process.HasExited) throw new InvalidOperationException("Xray завершился сразу после запуска.");
+        using var tcp = new TcpClient();
+        using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await tcp.ConnectAsync(IPAddress.Loopback, SocksPort, cts.Token);
+        OnLog?.Invoke("Xray-core активирован для совместимости Reality.");
+    }
+    public void Stop()
+    {
+        try { if (process is { HasExited: false }) { process.Kill(entireProcessTree: true); process.WaitForExit(3000); } }
+        catch { }
+        finally { process?.Dispose(); process = null; try { if (File.Exists(tempConfig)) File.Delete(tempConfig); } catch { } }
+    }
+    public void Dispose() => Stop();
+}

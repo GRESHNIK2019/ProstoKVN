@@ -1,0 +1,34 @@
+# Build outputs
+**/bin/
+**/obj/
+**/build/
+**/.gradle/
+**/app/build/
+
+# Artifacts and test outputs
+artifacts/
+dist/
+
+# Backup folders
+backup-before-*/
+
+# IDE
+.vs/
+*.user
+*.suo
+
+# OS
+Thumbs.db
+Desktop.ini
+
+# Large binaries (>100MB GitHub limit)
+*.aar
+*-bin.zip
+core/*.exe
+core/*.zip
+ProstoKVN-Android/build-tools/
+ProstoKVN-Android/app/libs/
+
+core/unpack/
+core/sing-box-unpack/
+core/xray-unpack/

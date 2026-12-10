@@ -1,0 +1,306 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace VegaVpn;
+
+public enum ProbeState { Reachable, Restricted, Unknown, Failed }
+
+public sealed record RouteProbe(ProbeState State, int? HttpCode, string Reason)
+{
+    public bool Usable => State == ProbeState.Reachable;
+    public override string ToString() => $"{State} {(HttpCode == null ? "" : "HTTP " + HttpCode)} ({Reason})";
+}
+
+public sealed record RouteComparison(RouteProbe Direct, RouteProbe Vpn);
+
+public sealed class SmartRouteLearner : IDisposable
+{
+    private readonly bool persistRules;
+    public SmartRouteLearner(bool persistRules = true) => this.persistRules = persistRules;
+    private readonly HashSet<string> active = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTime> checkedRecently = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HttpClient direct = Create(VpnCore.DirectProbePort);
+    private readonly HttpClient vpn = Create(VpnCore.VpnProbePort);
+    private DateTime countryCheckedUtc;
+    private string directCountry = "";
+    private string vpnCountry = "";
+    public void ResetExitCountries() => countryCheckedUtc = DateTime.MinValue;
+    private async Task<(string Direct, string Vpn)> ExitCountriesAsync()
+    {
+        if ((DateTime.UtcNow - countryCheckedUtc).TotalMinutes < 25)
+            return (directCountry, vpnCountry);
+        var directCheck = AmbiguousRoutePolicy.ReadCountryAsync(direct);
+        var vpnCheck = AmbiguousRoutePolicy.ReadCountryAsync(vpn);
+        await Task.WhenAll(directCheck, vpnCheck);
+        directCountry = directCheck.Result;
+        vpnCountry = vpnCheck.Result;
+        countryCheckedUtc = DateTime.UtcNow;
+        return (directCountry, vpnCountry);
+    }
+    public event Action<string>? Log;
+    public event Action<RouteRule>? Learned;
+
+    private static HttpClient Create(int port)
+    {
+        var handler = new HttpClientHandler
+        {
+            Proxy = new WebProxy($"http://127.0.0.1:{port}"),
+            UseProxy = true,
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate
+        };
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(9) };
+    }
+
+    private static bool IsRestrictedPage(string content)
+    {
+        return content.Contains("Unable to load site", StringComparison.OrdinalIgnoreCase)
+            || content.Contains("If you are using a VPN, try turning it off", StringComparison.OrdinalIgnoreCase)
+            || content.Contains("not available in your country", StringComparison.OrdinalIgnoreCase)
+            || content.Contains("not available in your region", StringComparison.OrdinalIgnoreCase)
+            || content.Contains("access from your location", StringComparison.OrdinalIgnoreCase)
+            || content.Contains("error code: 1020", StringComparison.OrdinalIgnoreCase)
+            || content.Contains("Sorry, you have been blocked", StringComparison.OrdinalIgnoreCase)
+            || content.Contains("Attention Required!", StringComparison.OrdinalIgnoreCase)
+            || content.Contains("Access denied", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task<RouteProbe> CheckAsync(HttpClient client, string domain)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://{domain}/");
+            request.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+            request.Headers.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+            request.Headers.AcceptLanguage.ParseAdd("ru-RU,ru;q=0.9,en-US;q=0.8");
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            int code = (int)response.StatusCode;
+            if (code is 403 or 451)
+                return new RouteProbe(ProbeState.Restricted, code, "сервис не разрешил доступ к странице");
+            if (code == 401)
+                return new RouteProbe(ProbeState.Unknown, code, "нужна авторизация; доступность не подтверждена");
+            if (code is 429 or >= 500)
+                return new RouteProbe(ProbeState.Unknown, code, "ограничение запросов или сбой сервиса");
+            // A root 200 from a JavaScript application is not proof it can load and log in.
+            if (code is >= 300 and < 400)
+                return new RouteProbe(ProbeState.Unknown, code, "перенаправление, конечная страница не проверена");
+            var type = response.Content.Headers.ContentType?.MediaType ?? "";
+            if (type.Contains("html", StringComparison.OrdinalIgnoreCase))
+            {
+                await using var stream = await response.Content.ReadAsStreamAsync();
+                byte[] buffer = new byte[98304];
+                using var bodyDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                int read = 0;
+                while (read < buffer.Length)
+                {
+                    int n = await stream.ReadAsync(buffer.AsMemory(read), bodyDeadline.Token);
+                    if (n == 0) break;
+                    read += n;
+                    if (read >= 32768) break;
+                }
+                if (read > 0 && IsRestrictedPage(Encoding.UTF8.GetString(buffer, 0, read)))
+                    return new RouteProbe(ProbeState.Restricted, code, "получена страница ограничения, а не сайт");
+                if (domain.Equals("chatgpt.com", StringComparison.OrdinalIgnoreCase)
+                    || domain.EndsWith(".chatgpt.com", StringComparison.OrdinalIgnoreCase))
+                    return new RouteProbe(ProbeState.Unknown, code, "HTML получен; работа ChatGPT в браузере не подтверждена");
+            }
+            return new RouteProbe(ProbeState.Reachable, code, "HTTP отвечает; работа сайта в браузере не гарантирована");
+        }
+        catch (OperationCanceledException) { return new RouteProbe(ProbeState.Failed, null, "тайм-аут"); }
+        catch (HttpRequestException) { return new RouteProbe(ProbeState.Failed, null, "ошибка сети или TLS"); }
+        catch (Exception) { return new RouteProbe(ProbeState.Unknown, null, "ошибка диагностики"); }
+    }
+
+    public async Task<RouteComparison> ProbeDetailsAsync(string domain)
+    {
+        if (!VpnCore.IsDomainSafe(domain)) throw new ArgumentException("Некорректный домен.");
+        var a = CheckAsync(direct, domain);
+        var b = CheckAsync(vpn, domain);
+        await Task.WhenAll(a, b);
+        return new RouteComparison(a.Result, b.Result);
+    }
+
+    public async Task<(bool Direct, bool Vpn)> ProbeAsync(string domain)
+    {
+        var result = await ProbeDetailsAsync(domain);
+        return (result.Direct.Usable, result.Vpn.Usable);
+    }
+
+    private static bool Matches(string domain, string suffix) =>
+        domain.Equals(suffix, StringComparison.OrdinalIgnoreCase)
+        || domain.EndsWith("." + suffix, StringComparison.OrdinalIgnoreCase);
+
+    private async Task<(string Name, RouteProbe Result)> FindWorkingNodeAsync(
+        string domain, IReadOnlyList<ProxyNode> nodes, string selectedNode)
+    {
+        int attempts = 0;
+        for (int i = 0; i < Math.Min(nodes.Count, 32); i++)
+        {
+            var candidate = nodes[i];
+            if (candidate.Name == selectedNode) continue;
+            // The sidecar is bound to the selected Reality profile; don't assume others work.
+            if (candidate.Values.ContainsKey("reality-opts")) continue;
+            if (++attempts > 3) break; // Avoid blocking the learner for a full minute.
+            using var probeClient = Create(VpnCore.NodeProbePortBase + i);
+            var first = await CheckAsync(probeClient, domain);
+            if (!first.Usable) continue;
+            await Task.Delay(450);
+            var second = await CheckAsync(probeClient, domain);
+            if (second.Usable) return (candidate.Name, second);
+        }
+        return ("", new RouteProbe(ProbeState.Unknown, null, "альтернативный рабочий сервер не найден"));
+    }
+
+    private void NotifyUpdate(List<RouteRule> rules, RouteRule rule, string message)
+    {
+        rule.UpdatedUtc = DateTime.UtcNow;
+        if (persistRules) UserStore.SaveRules(rules);
+        Learned?.Invoke(rule);
+        Log?.Invoke(message);
+    }
+
+    public async Task InspectAsync(
+        string domain, List<RouteRule> rules, bool autoLearn,
+        IReadOnlyList<ProxyNode>? nodes = null, string selectedNode = "", bool force = false)
+    {
+        domain = domain.Trim().TrimEnd('.').ToLowerInvariant();
+        if (!VpnCore.IsDomainSafe(domain)) return;
+        var manual = rules.Where(x => x.Manual && Matches(domain, x.Domain))
+            .OrderByDescending(x => x.Domain.Length).FirstOrDefault();
+        // All explicit user choices are authoritative. A browser-confirmed VPN
+        // route must not be second-guessed by automated HTTP anti-bot probes.
+        if (manual != null) return;
+        // These services must route before login/streaming begins. HTTP probes
+        // frequently get bot challenges on both exits and cannot improve them.
+        if (AiServiceRouting.IsOpenAiDomain(domain))
+        {
+            if (force) Log?.Invoke($"Для {domain} уже предусмотрен сервисный маршрут через сервер. Это не гарантирует принятие IP сервисом.");
+            return;
+        }
+        // Claude can work directly while a foreign VPN receives HTTP 403.
+        // Keep it eligible for real direct/VPN probing instead of forcing VPN.
+        // Russian websites default to DIRECT. Automated HTTP 403 checks against
+        // VK/CDN hosts often trigger anti-bot challenges on BOTH routes.
+        // Never auto-create a VPN exception for .ru; user overrides remain valid.
+        if (RuDomainPolicy.IsRuDomain(domain))
+        {
+            if (force) Log?.Invoke($"Автообучение пропущено для {domain}: .ru использует DIRECT. Для отдельного сайта можно добавить ручное правило.");
+            return;
+        }
+        // A consolidated service root already covers this subdomain.
+        // Don't recreate thousands of googlevideo / YouTube host rules.
+        if (!force && rules.Any(x => !x.Manual
+            && !x.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase)
+            && Matches(domain, x.Domain))) return;
+        var existingRule = rules.FirstOrDefault(x => !x.Manual
+            && x.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase));
+        // Stable learned routes need no repeated HTTP probing during active use.
+        if (!force && existingRule?.Route == "VEGA"
+            && (DateTime.UtcNow - existingRule.UpdatedUtc).TotalMinutes < 120) return;
+        lock (active)
+        {
+            if (active.Contains(domain)) return;
+            if (!force && checkedRecently.TryGetValue(domain, out var last)
+                && (DateTime.UtcNow - last).TotalMinutes < 10) return;
+            active.Add(domain);
+            checkedRecently[domain] = DateTime.UtcNow;
+        }
+        try
+        {
+            var first = await ProbeDetailsAsync(domain);
+            Log?.Invoke($"Проверка {domain}: напрямую {first.Direct}; через сервер {first.Vpn}");
+            if (!autoLearn) return;
+
+            var learned = rules.FirstOrDefault(x => !x.Manual && x.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase));
+            if (first.Direct.Usable)
+            {
+                // Previously blocked domain recovered on direct; do not pin it to VPN forever.
+                if (learned != null && learned.Route == "VEGA")
+                {
+                    await Task.Delay(450);
+                    var confirm = await ProbeDetailsAsync(domain);
+                    if (confirm.Direct.Usable)
+                    {
+                        rules.Remove(learned);
+                        if (persistRules) UserStore.SaveRules(rules);
+                        Learned?.Invoke(learned);
+                        Log?.Invoke($"Прямой маршрут восстановился для {domain}: автоматическое правило удалено.");
+                    }
+                }
+                return;
+            }
+            if (first.Direct.State == ProbeState.Unknown) return;
+            // Anti-bot challenges from both paths must not trigger a blind
+            // tentative VPN route for Claude when the selected exit is blocked.
+            if (first.Direct.State == ProbeState.Restricted && !first.Vpn.Usable
+                && !AiServiceRouting.IsClaudeDomain(domain))
+            {
+                var exitCountries = await ExitCountriesAsync();
+                if (AmbiguousRoutePolicy.CanTryVpn(first, exitCountries.Direct, exitCountries.Vpn))
+                {
+                    await Task.Delay(350);
+                    var confirm = await ProbeDetailsAsync(domain);
+                    if (AmbiguousRoutePolicy.ConfirmAmbiguous(first, confirm))
+                    {
+                        // A reversible trial route, not a claim that the site works.
+                        bool createdTrial = learned == null;
+                        if (createdTrial)
+                        {
+                            learned = new RouteRule { Domain = domain, Route = "VEGA", Manual = false };
+                            rules.Add(learned);
+                        }
+                        if (createdTrial || learned!.Route != "VEGA" || !learned.Provisional)
+                        {
+                            learned!.Route = "VEGA";
+                            learned.PreferredNode = "";
+                            learned.Provisional = true;
+                            learned.ExpiresUtc = DateTime.UtcNow.AddHours(12);
+                            NotifyUpdate(rules, learned, $"SMART (пробный маршрут): {domain} → СЕРВЕР. Прямое соединение ограничено, HTTP-тесты неоднозначны, страны выхода {exitCountries.Direct}/{exitCountries.Vpn}. Это не подтверждает загрузку сайта.");
+                        }
+                        return;
+                    }
+                }
+            }
+            string targetNode = "";
+            if (!first.Vpn.Usable)
+            {
+                if (nodes == null || nodes.Count == 0) return;
+                var alternative = await FindWorkingNodeAsync(domain, nodes, selectedNode);
+                if (string.IsNullOrEmpty(alternative.Name))
+                {
+                    Log?.Invoke($"У {domain} нет подтверждённого рабочего маршрута. Правило не создаю.");
+                    return;
+                }
+                targetNode = alternative.Name;
+            }
+            await Task.Delay(450);
+            var retry = await ProbeDetailsAsync(domain);
+            if (retry.Direct.Usable || retry.Direct.State == ProbeState.Unknown) return;
+            if (string.IsNullOrEmpty(targetNode) && !retry.Vpn.Usable) return;
+            bool created = learned == null;
+            if (created)
+            {
+                learned = new RouteRule { Domain = domain, Route = "VEGA", Manual = false };
+                rules.Add(learned);
+            }
+            if (created || learned!.Route != "VEGA" || learned.PreferredNode != targetNode)
+            {
+                learned!.Route = "VEGA";
+                learned.PreferredNode = targetNode;
+                learned.Provisional = false;
+                learned.ExpiresUtc = null;
+                NotifyUpdate(rules, learned, $"АВТООБУЧЕНИЕ: {domain} → СЕРВЕР{(string.IsNullOrEmpty(targetNode) ? "" : " / " + targetNode)}");
+            }
+        }
+        finally { lock (active) active.Remove(domain); }
+    }
+
+    public void Dispose() { direct.Dispose(); vpn.Dispose(); }
+}

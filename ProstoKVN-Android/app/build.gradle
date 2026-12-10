@@ -1,0 +1,30 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'online.prostokvn.android'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'online.prostokvn.android'
+        minSdk 26
+        targetSdk 34
+        versionCode 5
+        versionName '0.1.4'
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    buildTypes {
+        debug {
+            if (project.hasProperty('isolatedProtocolTest')) {
+                applicationIdSuffix '.protocoltest'
+            }
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { buildConfig true }
+    packaging { jniLibs { useLegacyPackaging true } }
+}
+dependencies {
+    implementation files('libs/libbox.aar')
+    implementation 'org.yaml:snakeyaml:2.4'
+}

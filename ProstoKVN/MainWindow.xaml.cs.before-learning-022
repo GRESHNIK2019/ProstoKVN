@@ -1,0 +1,553 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Threading;
+
+namespace VegaVpn;
+
+public partial class MainWindow : Window
+{
+    private readonly VpnCore core = new();
+    private readonly SmartRouteLearner learner = new();
+    private readonly DispatcherTimer learnTimer = new() { Interval = TimeSpan.FromSeconds(7) };
+    private readonly DispatcherTimer learnedRulesBatchTimer = new()
+    {
+        Interval = TimeSpan.FromSeconds(8)
+    };
+    private readonly System.Threading.SemaphoreSlim reloadGate = new(1, 1);
+    private bool pendingLearnedRules;
+    private bool learnedReloadBusy;
+    private AppSettings settings = new();
+    private List<RouteRule> rules = new();
+    private List<ProxyNode> nodes = new();
+    private bool importing, testing;
+    private bool firstRunScreenHandled;
+    private readonly Queue<string> observedTraffic = new();
+    private readonly HashSet<string> observedQueued = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> expandedServices = new(StringComparer.OrdinalIgnoreCase);
+    public MainWindow()
+    {
+        InitializeComponent();
+        OnboardingPanel.SetupCompleted += (_, imported) =>
+        {
+            ApplyImportedSubscription(imported);
+            HideOnboarding();
+        };
+        OnboardingPanel.Skipped += (_, _) => HideOnboarding();
+        ContentRendered += (_, _) =>
+        {
+            if (!firstRunScreenHandled && !SubscriptionImporter.IsValidUrl(SubscriptionBox.Text))
+                ShowOnboarding();
+        };
+        settings = UserStore.LoadSettings();
+        rules = UserStore.LoadRules();
+        // Old versions misclassified .ru CDN HTTP 403 challenges as VPN blocks.
+        // Restore DIRECT for learned .ru domains only, never touch manual choices.
+        int removedRu = RuDomainPolicy.RemoveAutomaticRoutes(rules);
+        string ruBackup = "";
+        if (removedRu > 0)
+        {
+            ruBackup = UserStore.BackupRoutesBeforeRuCleanup();
+            UserStore.SaveRules(rules);
+        }
+        // Seed AI service routes before the first browser/desktop login request.
+        // Delayed connection sampling and HTTP 403 challenges cannot reliably
+        // teach OAuth and stream endpoints in time.
+        int addedAi = AiServiceRouting.EnsureDefaults(rules);
+        int consolidated = ServiceRuleGrouper.CompactStableRules(rules);
+        if (consolidated > 0 || addedAi > 0)
+        {
+            if (addedAi > 0) UserStore.BackupRoutesBeforeServicePresets();
+            UserStore.SaveRules(rules);
+        }
+        SubscriptionBox.Text = UserStore.DecryptUrl(settings.ProtectedUrl);
+        AutoLearnBox.IsChecked = settings.AutoLearn;
+        TunBox.IsChecked = settings.Tun;
+        ModeBox.SelectedIndex = settings.Mode == "vpn" ? 1 : settings.Mode == "direct" ? 2 : 0;
+        UserStore.PruneExpiredRules(rules);
+        RefreshRules();
+        RefreshNodeChoices();
+        core.OnLog += msg => Dispatcher.BeginInvoke(() => { AppendLog(msg); ObserveDomainFromLog(msg); });
+        learner.Log += msg => Dispatcher.BeginInvoke(() => AppendLog(msg));
+        learnedRulesBatchTimer.Tick += async (_, _) =>
+        {
+            learnedRulesBatchTimer.Stop();
+            await FlushLearnedRulesAsync();
+        };
+        learner.Learned += _ => Dispatcher.BeginInvoke(() =>
+        {
+            RefreshRules();
+            ScheduleLearnedRulesApply();
+        });
+        learnTimer.Tick += async (_, _) => await LearnTickAsync();
+        learnTimer.Start();
+        Closing += (_, _) =>
+        {
+            learnTimer.Stop();
+            learnedRulesBatchTimer.Stop();
+            learner.Dispose();
+            core.Dispose();
+        };
+        AppendLog("ProstoKVN открыт. Для TUN нужны права администратора.");
+        if (removedRu > 0)
+            AppendLog($"Исправлена маршрутизация .ru: убрано {removedRu} ошибочных AUTO-правил. Резервная копия: {System.IO.Path.GetFileName(ruBackup)}.");
+        if (addedAi > 0)
+            AppendLog($"Настроены {addedAi} маршрутов сервисов: OpenAI — VPN до первого запроса; Claude — DIRECT с проверкой доступности и переключением при необходимости. Ручные исключения выше.");
+        if (consolidated > 0)
+            AppendLog($"Сгруппированы совпадающие правила по сервисам: удалено {consolidated} дублирующих записей.");
+    }
+    private void AppendLog(string line)
+    {
+        if (line.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("uuid", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("://") && line.Contains("@")) return;
+        LogBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {line}\n");
+        if (LogBox.Text.Length > 40000) LogBox.Text = LogBox.Text[^30000..];
+        LogBox.ScrollToEnd();
+    }
+    private void Persist()
+    {
+        settings.Mode = ModeBox.SelectedIndex == 1 ? "vpn" : ModeBox.SelectedIndex == 2 ? "direct" : "smart";
+        settings.Tun = TunBox.IsChecked == true;
+        settings.AutoLearn = AutoLearnBox.IsChecked == true;
+        settings.SelectedNode = (ServerBox.SelectedItem as ProxyNode)?.Name ?? settings.SelectedNode;
+        var url = SubscriptionBox.Text.Trim();
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme == "https")
+            settings.ProtectedUrl = UserStore.EncryptUrl(url);
+        UserStore.SaveSettings(settings);
+    }
+    private void ShowOnboarding()
+    {
+        firstRunScreenHandled = true;
+        MainTabs.Visibility = Visibility.Collapsed;
+        OnboardingPanel.Visibility = Visibility.Visible;
+        OnboardingPanel.SubscriptionUrl = SubscriptionBox.Text.Trim();
+        OnboardingPanel.FocusLink();
+    }
+
+    private void HideOnboarding()
+    {
+        OnboardingPanel.Visibility = Visibility.Collapsed;
+        MainTabs.Visibility = Visibility.Visible;
+        MainTabs.SelectedIndex = 0;
+    }
+
+    private void ApplyImportedSubscription(SubscriptionImporter.Result imported)
+    {
+        nodes = imported.Nodes;
+        SubscriptionBox.Text = imported.SubscriptionUrl;
+        ServerBox.ItemsSource = null;
+        ServerBox.ItemsSource = nodes;
+        ServerBox.SelectedItem = nodes.FirstOrDefault(n => n.Name == settings.SelectedNode)
+            ?? nodes.FirstOrDefault(n => Convert.ToString(n.Values["type"]) == "hysteria2")
+            ?? nodes[0];
+        RefreshNodeChoices();
+        UpdateEngineInfo();
+        ImportSummary.Text = imported.Summary;
+        Persist();
+        AppendLog($"Подписка успешно настроена: {nodes.Count} серверов.");
+    }
+
+    private static string ChangeSubscriptionPath(string url, string path)
+    {
+        var uri = new Uri(url);
+        var builder = new UriBuilder(uri);
+        string[] tokens = builder.Path.Trim('/').Split('/');
+        if (tokens.Length >= 2 && (tokens[0] == "json" || tokens[0] == "sub"))
+            tokens[0] = path;
+        builder.Path = "/" + string.Join("/", tokens);
+        return builder.Uri.AbsoluteUri;
+    }
+    private async Task ImportAsync()
+    {
+        if (importing) return;
+        importing = true;
+        ImportButton.IsEnabled = false;
+        try
+        {
+            var url = SubscriptionBox.Text.Trim();
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+                throw new InvalidOperationException("Введи HTTPS-ссылку подписки.");
+            var jsonUrl = ChangeSubscriptionPath(url, "json");
+            var subUrl = ChangeSubscriptionPath(url, "sub");
+            var results = new List<ProxyNode>();
+            var errors = new List<string>();
+            try
+            {
+                var fromJson = await JsonSubscription.LoadAsync(jsonUrl);
+                results.AddRange(fromJson);
+                AppendLog($"JSON: получено {fromJson.Count} совместимых узлов.");
+            }
+            catch (Exception ex) { errors.Add("JSON: " + ex.Message); }
+            try
+            {
+                var (fromSub, skipped) = await SubscriptionReader.LoadAsync(subUrl);
+                var known = new HashSet<string>(results.Select(Key), StringComparer.Ordinal);
+                int added = 0;
+                foreach (var n in fromSub)
+                    if (known.Add(Key(n))) { results.Add(n); added++; }
+                AppendLog($"SUB: найдено {fromSub.Count}, добавлено {added}; пропущено {skipped.Count}.");
+            }
+            catch (Exception ex) { errors.Add("SUB: " + ex.Message); }
+            if (results.Count == 0) throw new InvalidOperationException("Не удалось загрузить узлы. " + string.Join("; ", errors));
+            int suffix = 1;
+            var usedNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var n in results)
+            {
+                string name = n.Name;
+                suffix = 1;
+                while (!usedNames.Add(n.Name)) n.Name = name + " #" + ++suffix;
+                n.Values["name"] = n.Name;
+            }
+            nodes = results;
+            ServerBox.ItemsSource = null;
+            ServerBox.ItemsSource = nodes;
+            ServerBox.SelectedItem = nodes.FirstOrDefault(x => x.Name == settings.SelectedNode)
+                ?? nodes.FirstOrDefault(x => Convert.ToString(x.Values["type"]) == "hysteria2")
+                ?? nodes[0];
+            RefreshNodeChoices();
+            UpdateEngineInfo();
+            ImportSummary.Text = $"{nodes.Count} серверов";
+            Persist();
+            AppendLog($"Подписка импортирована: {nodes.Count} узлов. " + (errors.Count > 0 ? "Часть форматов недоступна." : ""));
+        }
+        catch (Exception ex) { AppendLog("Ошибка импорта: " + ex.Message); MessageBox.Show(ex.Message, "ProstoKVN", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        finally { importing = false; ImportButton.IsEnabled = true; }
+    }
+    private static string Key(ProxyNode n)
+    {
+        string S(string key) => n.Values.TryGetValue(key, out var value) ? Convert.ToString(value) ?? "" : "";
+        return string.Join("|", S("type"), S("server"), S("port"), S("uuid"), S("network"));
+    }
+    private async void Import_Click(object sender, RoutedEventArgs e) => await ImportAsync();
+    private async void Refresh_Click(object sender, RoutedEventArgs e) => await ImportAsync();
+    private async void Connect_Click(object sender, RoutedEventArgs e)
+    {
+        ConnectButton.IsEnabled = false;
+        try
+        {
+            if (nodes.Count == 0 && !SubscriptionImporter.IsValidUrl(SubscriptionBox.Text))
+            {
+                ShowOnboarding();
+                return;
+            }
+            if (nodes.Count == 0 && SubscriptionImporter.IsValidUrl(SubscriptionBox.Text))
+                await ImportAsync();
+            if (nodes.Count == 0) return;
+            Persist();
+            await core.StartAsync(nodes, rules, settings);
+            learner.ResetExitCountries();
+            await VerifyConnectedAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusLabel.Text = "Не удалось подключиться";
+            AppendLog("Ошибка запуска: " + ex.Message);
+            MessageBox.Show(ex.Message, "ProstoKVN", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally { ConnectButton.IsEnabled = true; }
+    }
+    private void Disconnect_Click(object sender, RoutedEventArgs e)
+    {
+        core.Stop();
+        StatusLabel.Text = "Не подключено";
+        StatusLabel.Foreground = System.Windows.Media.Brushes.LightGray;
+        AppendLog("Подключение остановлено, прежний системный прокси восстановлен.");
+    }
+    private void SettingsChanged_Click(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        bool previousTun = settings.Tun;
+        Persist();
+        if (core.IsRunning && previousTun != settings.Tun)
+            AppendLog("Настройка TUN изменена. Переподключись для применения.");
+    }
+    private void ModeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        Persist();
+        if (core.IsRunning) AppendLog("Режим изменён. Переподключись для применения.");
+    }
+    private void ServerBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || ServerBox.SelectedItem == null) return;
+        UpdateEngineInfo();
+        Persist();
+        if (core.IsRunning && !importing) _ = ReconnectForSelectionAsync();
+    }
+    private async Task ReconnectForSelectionAsync()
+    {
+        try
+        {
+            ConnectButton.IsEnabled = false;
+            await core.StartAsync(nodes, rules, settings);
+            learner.ResetExitCountries();
+            await VerifyConnectedAsync();
+            AppendLog("Сервер переключён: " + settings.SelectedNode);
+        }
+        catch (Exception ex) { StatusLabel.Text = "Ошибка переключения"; AppendLog("Сбой переключения: " + ex.Message); }
+        finally { ConnectButton.IsEnabled = true; }
+    }
+    private async Task VerifyConnectedAsync()
+    {
+        if (settings.Mode == "direct") { StatusLabel.Text = "Прямое соединение активно"; return; }
+        StatusLabel.Text = "Проверяю подключение...";
+        try
+        {
+            // Verify the actual outbound VPN proxy, not one Cloudflare page.
+            // The selected server may be healthy while that page returns
+            // anti-bot HTTP 403; avoid mislabeling it as a failed connection.
+            var verification = await ConnectionVerifier.VerifyAsync();
+            StatusLabel.Text = verification.Verified
+                ? "Подключено • VPN-выход подтверждён."
+                : "Соединение запущено • VPN-выход не подтверждён.";
+            StatusLabel.Foreground = verification.Verified
+                ? System.Windows.Media.Brushes.LightGreen
+                : System.Windows.Media.Brushes.Orange;
+            AppendLog("Проверка соединения: " + verification.Detail);
+        }
+        catch (Exception ex) { StatusLabel.Text = "Не удалось проверить соединение"; AppendLog("Проверка соединения: " + ex.Message); }
+    }
+    private void ScheduleLearnedRulesApply()
+    {
+        pendingLearnedRules = true;
+        // Batch rule discoveries so ChatGPT streaming requests aren't subjected
+        // to a full Mihomo config reload for every new technical subdomain.
+        if (!learnedRulesBatchTimer.IsEnabled && !learnedReloadBusy)
+            learnedRulesBatchTimer.Start();
+    }
+    private async Task FlushLearnedRulesAsync()
+    {
+        if (!pendingLearnedRules || learnedReloadBusy) return;
+        learnedReloadBusy = true;
+        pendingLearnedRules = false;
+        try
+        {
+            int removed = ServiceRuleGrouper.CompactStableRules(rules);
+            if (removed > 0)
+            {
+                UserStore.SaveRules(rules);
+                RefreshRules();
+                AppendLog($"Объединено {removed} автоматических правил по сервисам.");
+            }
+            await ReloadRulesSafeAsync();
+        }
+        finally
+        {
+            learnedReloadBusy = false;
+            if (pendingLearnedRules && !learnedRulesBatchTimer.IsEnabled)
+                learnedRulesBatchTimer.Start();
+        }
+    }
+    private async Task ReloadRulesSafeAsync()
+    {
+        await reloadGate.WaitAsync();
+        try
+        {
+            if (core.IsRunning) await core.ReloadRoutesAsync(nodes, rules, settings);
+        }
+        catch (Exception ex) { AppendLog("Не удалось применить правила: " + ex.Message); }
+        finally { reloadGate.Release(); }
+    }
+    private static string ServiceGroupKey(object? data)
+        => (data as System.Windows.Data.CollectionViewGroup)?.Name?.ToString() ?? "";
+
+    private void ServiceGroup_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Expander expander)
+            expander.IsExpanded = expandedServices.Contains(ServiceGroupKey(expander.DataContext));
+    }
+    private void ServiceGroup_Expanded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Expander expander && ServiceGroupKey(expander.DataContext) is { Length: > 0 } key)
+            expandedServices.Add(key);
+    }
+    private void ServiceGroup_Collapsed(object sender, RoutedEventArgs e)
+    {
+        if (sender is Expander expander && ServiceGroupKey(expander.DataContext) is { Length: > 0 } key)
+            expandedServices.Remove(key);
+    }
+
+    private void RefreshRules()
+    {
+        double savedOffset = RulesPageScroll?.VerticalOffset ?? 0;
+        RouteRule? selected = RulesList.SelectedItem as RouteRule;
+        RulesList.ItemsSource = null;
+        var ordered = rules.OrderBy(x => x.ServiceName)
+            .ThenByDescending(x => x.Manual)
+            .ThenBy(x => x.Domain).ToList();
+        var view = new System.Windows.Data.ListCollectionView(ordered);
+        view.GroupDescriptions.Add(new System.Windows.Data.PropertyGroupDescription(nameof(RouteRule.ServiceName)));
+        RulesList.ItemsSource = view;
+        if (selected != null && rules.Contains(selected)) RulesList.SelectedItem = selected;
+        if (savedOffset > 0)
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded,
+                new Action(() => RulesPageScroll?.ScrollToVerticalOffset(savedOffset)));
+    }
+    private void UpdateEngineInfo()
+    {
+        if (ServerBox.SelectedItem is ProxyNode selected)
+            EngineInfoLabel.Text = "Автовыбор: " + EngineSelector.Display(selected);
+        else EngineInfoLabel.Text = "Ядро определяется по протоколу автоматически";
+    }
+    private void RefreshNodeChoices()
+    {
+        RuleNodeBox.ItemsSource = new[] { "Авто (основной)" }.Concat(nodes.Select(n => n.Name)).ToList();
+        RuleNodeBox.SelectedIndex = 0;
+    }
+    private void RuleRouteBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (RuleNodeBox == null) return;
+        RuleNodeBox.IsEnabled = ((RuleRouteBox.SelectedItem as ComboBoxItem)?.Tag as string) == "VEGA";
+    }
+    private void RulesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (RulesList.SelectedItem is not RouteRule selected || RuleLabelBox == null)
+            return;
+        // Selecting an existing rule loads it into the editor. Saving makes
+        // the updated entry manual, protecting the name from auto-learning.
+        DomainBox.Text = selected.Domain;
+        RuleLabelBox.Text = selected.Label ?? "";
+        for (int i = 0; i < RuleRouteBox.Items.Count; i++)
+        {
+            if ((RuleRouteBox.Items[i] as ComboBoxItem)?.Tag as string == selected.Route)
+            {
+                RuleRouteBox.SelectedIndex = i;
+                break;
+            }
+        }
+        int nodeIndex = nodes.FindIndex(n => n.Name == selected.PreferredNode);
+        RuleNodeBox.SelectedIndex = nodeIndex >= 0 ? nodeIndex + 1 : 0;
+    }
+    private async void AddRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (!RouteTarget.TryParse(DomainBox.Text, out var target))
+        {
+            MessageBox.Show("Введите корректный домен, IP-адрес или подсеть CIDR.\n"
+                + "Примеры: example.com, 8.8.8.8, 1.2.3.0/24, 2001:db8::/32.",
+                "ProstoKVN", MessageBoxButton.OK, MessageBoxImage.Warning);
+            DomainBox.Focus();
+            return;
+        }
+        string route = ((RuleRouteBox.SelectedItem as ComboBoxItem)?.Tag as string) ?? "DIRECT";
+        string preferred = route == "VEGA" && RuleNodeBox.SelectedIndex > 0
+            && RuleNodeBox.SelectedIndex <= nodes.Count
+            ? nodes[RuleNodeBox.SelectedIndex - 1].Name : "";
+        rules.RemoveAll(x => RouteTarget.TryParse(x.Domain, out var oldTarget)
+            && oldTarget.Value.Equals(target.Value, StringComparison.OrdinalIgnoreCase));
+        rules.Add(new RouteRule
+        {
+            Domain = target.Value,
+            Label = RuleLabelBox.Text.Trim(),
+            Route = route,
+            PreferredNode = preferred,
+            Manual = true
+        });
+        UserStore.SaveRules(rules);
+        RefreshRules();
+        DomainBox.Clear();
+        RuleLabelBox.Clear();
+        RulesList.SelectedItem = null;
+        RuleNodeBox.SelectedIndex = 0;
+        AppendLog($"Добавлено исключение: {target.DisplayKind} {target.Value} → "
+            + (route == "VEGA" ? "СЕРВЕР" : route));
+        await ReloadRulesSafeAsync();
+    }
+    private async void AutoRoute_Click(object sender, RoutedEventArgs e)
+    {
+        string domain = ProbeBox.Text.Trim().TrimEnd('.').ToLowerInvariant();
+        if (!VpnCore.IsDomainSafe(domain)) { ProbeResult.Text = "Введите домен, например chatgpt.com"; return; }
+        if (!core.IsRunning || nodes.Count == 0) { ProbeResult.Text = "Сначала подключись."; return; }
+        ProbeResult.Text = "Проверяю прямой, выбранный и альтернативные маршруты...";
+        try
+        {
+            await learner.InspectAsync(domain, rules, true, nodes, settings.SelectedNode, force: true);
+            var effective = rules.FirstOrDefault(r => r.Domain.Equals(domain, StringComparison.OrdinalIgnoreCase));
+            var check = await learner.ProbeDetailsAsync(domain);
+            ProbeResult.Text = RouteAssessment.Describe(domain, check, effective);
+            if (!check.Direct.Usable && !check.Vpn.Usable)
+                ProbeResult.Text += "\nПроверка маршрутов не прошла. Ручное правило не гарантирует доступность сайта.";
+            AppendLog($"Диагностика {domain}: прямой {check.Direct.State}, сервер {check.Vpn.State}.");
+        }
+        catch (Exception ex) { ProbeResult.Text = "Проверка не завершена: " + ex.Message; }
+    }
+    private async void RemoveRule_Click(object sender, RoutedEventArgs e)
+    {
+        if (RulesList.SelectedItem is not RouteRule selected) return;
+        rules.Remove(selected);
+        UserStore.SaveRules(rules);
+        RefreshRules();
+        DomainBox.Clear();
+        RuleLabelBox.Clear();
+        RuleNodeBox.SelectedIndex = 0;
+        await ReloadRulesSafeAsync();
+    }
+    private async void Probe_Click(object sender, RoutedEventArgs e)
+    {
+        string domain = ProbeBox.Text.Trim().ToLowerInvariant();
+        if (!VpnCore.IsDomainSafe(domain)) { ProbeResult.Text = "Введите домен, например example.com"; return; }
+        if (!core.IsRunning) { ProbeResult.Text = "Сначала подключись."; return; }
+        ProbeResult.Text = "Проверяю два независимых маршрута...";
+        try
+        {
+            var check = await learner.ProbeDetailsAsync(domain);
+            RouteRule? effective = rules.Where(r => domain == r.Domain || domain.EndsWith("." + r.Domain, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(r => r.Manual).ThenByDescending(r => r.Domain.Length).FirstOrDefault();
+            ProbeResult.Text = RouteAssessment.Describe(domain, check, effective);
+            AppendLog($"Проверка {domain}: прямой {check.Direct.State}, сервер {check.Vpn.State}.");
+        }
+        catch (Exception ex) { ProbeResult.Text = ex.Message; }
+    }
+    private void ObserveDomainFromLog(string line)
+    {
+        if (!core.IsRunning || settings.Mode != "smart" || AutoLearnBox.IsChecked != true) return;
+        if (!line.Contains("-->") || line.Contains("vega-probe-", StringComparison.OrdinalIgnoreCase)) return;
+        if (!line.Contains("[TCP]", StringComparison.OrdinalIgnoreCase)
+            && !line.Contains("[UDP]", StringComparison.OrdinalIgnoreCase)
+            && !line.Contains("dial ", StringComparison.OrdinalIgnoreCase)) return;
+        var match = System.Text.RegularExpressions.Regex.Match(line, @"-->\s+([a-z0-9.-]+):(?:80|443|8443)(?:\s|$)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!match.Success) return;
+        string domain = match.Groups[1].Value.ToLowerInvariant();
+        if (!VpnCore.IsDomainSafe(domain) || observedQueued.Contains(domain)) return;
+        if (observedTraffic.Count >= 120)
+        {
+            string oldest = observedTraffic.Dequeue();
+            observedQueued.Remove(oldest);
+        }
+        observedQueued.Add(domain);
+        observedTraffic.Enqueue(domain);
+    }
+    private async Task LearnTickAsync()
+    {
+        if (testing || !core.IsRunning || settings.Mode != "smart" || AutoLearnBox.IsChecked != true) return;
+        testing = true;
+        try
+        {
+            if (UserStore.PruneExpiredRules(rules) > 0)
+            {
+                RefreshRules();
+                ScheduleLearnedRulesApply();
+                AppendLog("Истёк срок пробного правила: маршрут будет обновлён пакетно.");
+            }
+            int processed = 0;
+            while (observedTraffic.Count > 0 && processed < 1)
+            {
+                string domain = observedTraffic.Dequeue();
+                observedQueued.Remove(domain);
+                await learner.InspectAsync(domain, rules, settings.AutoLearn, nodes, settings.SelectedNode);
+                processed++;
+            }
+            if (processed == 0)
+            {
+                var domains = await core.ActiveDomainsAsync();
+                foreach (var domain in domains.Take(1))
+                    await learner.InspectAsync(domain, rules, settings.AutoLearn, nodes, settings.SelectedNode);
+            }
+        }
+        catch (Exception ex) { AppendLog("Диагностика обучения: " + ex.Message); }
+        finally { testing = false; }
+    }
+}
