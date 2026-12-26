@@ -16,6 +16,7 @@ using ProstoKVN;
 public static class YouTubeRoutingTests
 {
     const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    const string DesktopCommanderBackend = "olvbkozcufcbptfogatw.supabase.co";
     static void Check(bool ok, string text)
     { if (!ok) throw new Exception("YOUTUBE_FAILED: " + text); Console.WriteLine("PASS " + text); }
     static ProxyNode Node(int port) => new() { Name="TEST", Values=new() {
@@ -82,6 +83,13 @@ public static class YouTubeRoutingTests
             RoutingPolicy.ExpectedRoute(site, "mine", host) == "DIRECT"), "Unrelated domains stay DIRECT");
         Check(RoutingPolicy.ExpectedRoute(new[] { Instagram("youtube.com") }, "mine", "r1.googlevideo.com") == "VEGA",
             "YouTube main domain expands to its media without clicking the preset");
+        var desktopCommander = new RouteRule { Domain = "desktopcommander.app", Route = "VEGA", Manual = true };
+        Check(RoutingPolicy.ExpectedRoute(new[] { desktopCommander }, "mine", DesktopCommanderBackend, process: "node.exe") == "VEGA"
+            && RoutingPolicy.ExpectedRoute(new[] { desktopCommander }, "mine", "other-project.supabase.co", process: "node.exe") == "DIRECT",
+            "Desktop Commander routes its backend without capturing other Node or Supabase traffic");
+        var backendOverride = new RouteRule { Domain = "domain-exact:" + DesktopCommanderBackend, Route = "DIRECT", Manual = true };
+        Check(RoutingPolicy.ExpectedRoute(new[] { desktopCommander, backendOverride }, "mine", DesktopCommanderBackend) == "DIRECT",
+            "Explicit Desktop Commander backend exception takes precedence");
         var exceptions = new[] { instagram,
             new RouteRule { Domain = "domain-exact:static.cdninstagram.com", Route = "DIRECT", Manual = true },
             new RouteRule { Domain = "fbcdn.net", Route = "REJECT", Manual = true } };
@@ -148,12 +156,13 @@ public static class YouTubeRoutingTests
             Check(ready,"Isolated live Mihomo started");
             var enabled=YouTubeRouting.Enable(legacy);
             enabled.Add(Instagram());
+            enabled.Add(new RouteRule { Domain = "desktopcommander.app", Route = "VEGA", Manual = true });
             Check(await core.ReloadRoutesAsync(nodes,enabled,settings)==RouteReloadResult.Applied,
                 "Adding a service updates actual live providers without reconnecting");
             using var handler=new HttpClientHandler {Proxy=new WebProxy("http://127.0.0.1:"+proxyPort),UseProxy=true};
             using var client=new HttpClient(handler);
             foreach(string host in new[] {"www.youtube.com","rr1---sn-test.googlevideo.com","youtubei.googleapis.com",
-                "www.instagram.com","static.cdninstagram.com","scontent.xx.fbcdn.net"})
+                "www.instagram.com","static.cdninstagram.com","scontent.xx.fbcdn.net",DesktopCommanderBackend})
             {
                 Task<string> received=ServeSocks(upstream,ct);
                 using var request=new HttpRequestMessage(HttpMethod.Get,"http://"+host+"/videoplayback");request.Headers.ConnectionClose=true;

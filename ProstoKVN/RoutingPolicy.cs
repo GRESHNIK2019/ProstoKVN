@@ -36,6 +36,8 @@ public static class RoutingPolicy
 
     private static readonly IReadOnlyList<string> InstagramDomains =
         Array.AsReadOnly(new[] { "instagram.com", "cdninstagram.com", "fbcdn.net" });
+    private static readonly IReadOnlyList<string> DesktopCommanderDomains =
+        Array.AsReadOnly(new[] { "desktopcommander.app", "olvbkozcufcbptfogatw.supabase.co" });
 
     internal static IReadOnlyList<string> RelatedDomains(RouteRule rule)
         => rule.Manual && rule.Route == "VEGA" && RouteTarget.TryParse(rule.Domain, out var target)
@@ -44,6 +46,7 @@ public static class RoutingPolicy
                 {
                     "instagram.com" or "www.instagram.com" => InstagramDomains,
                     "youtube.com" or "www.youtube.com" or "youtu.be" => YouTubeRouting.Domains,
+                    "desktopcommander.app" or "www.desktopcommander.app" => DesktopCommanderDomains,
                     _ => Array.Empty<string>()
                 }
                 : Array.Empty<string>();
