@@ -38,7 +38,7 @@ public static class HotRuleProviders
 
         foreach (string phase in new[] { "manual", "auto" })
         {
-            var ordered = RoutingPolicy.Select(routeRules, settings.Mode, manual: phase == "manual")
+            var ordered = RoutingPolicy.SelectEffective(routeRules, settings.Mode, manual: phase == "manual")
                 .Select(r => (rule: r, target: RoutingPolicy.Target(r, nodes, settings)))
                 .Where(item => RouteTarget.TryParse(item.rule.Domain, out _))
                 .ToList();

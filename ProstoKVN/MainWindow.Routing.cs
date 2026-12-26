@@ -571,8 +571,8 @@ public partial class MainWindow
         {
             var check = await learner.ProbeDetailsAsync(domain);
             string mode = activeSettings?.Mode ?? settings.Mode;
-            RouteRule? effective = RoutingPolicy.Select(rules, mode, true)
-                .Concat(RoutingPolicy.Select(rules, mode, false))
+            RouteRule? effective = RoutingPolicy.SelectEffective(rules, mode, true)
+                .Concat(RoutingPolicy.SelectEffective(rules, mode, false))
                 .FirstOrDefault(r => RouteTarget.TryParse(r.Domain, out var target) && target.Matches(domain, null));
             ProbeResult.Text = RouteAssessment.Describe(domain, check, effective);
             AppendLog($"Проверка {domain}: прямой {check.Direct.State}, сервер {check.Vpn.State}.");

@@ -119,8 +119,8 @@ public sealed class VpnCore : IDisposable
         {
             // User exceptions always precede auto-learning, Telegram networks and MATCH.
             // Exact addresses precede CIDRs; more-specific networks precede broad ones.
-            var manualRules = RoutingPolicy.Select(routeRules, settings.Mode, manual: true);
-            var autoRules = RoutingPolicy.Select(routeRules, settings.Mode, manual: false);
+            var manualRules = RoutingPolicy.SelectEffective(routeRules, settings.Mode, manual: true);
+            var autoRules = RoutingPolicy.SelectEffective(routeRules, settings.Mode, manual: false);
             void AddUserRules(IEnumerable<RouteRule> source)
             {
                 foreach (var r in source)

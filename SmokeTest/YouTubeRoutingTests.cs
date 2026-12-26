@@ -27,6 +27,7 @@ public static class YouTubeRoutingTests
     {
         Check(!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("PROSTOKVN_TEST_HOME")), "Isolated data directory is required");
         UserStore.EnsureHome();
+        ServiceExpansion();
         var legacy = Legacy();
         Check(RoutingPolicy.ExpectedRoute(legacy, "mine", "rr1---sn-test.googlevideo.com") == "DIRECT",
             "Reproduced: learned YouTube media rules are excluded from Only Selected");
@@ -64,6 +65,41 @@ public static class YouTubeRoutingTests
         await LiveMedia();
         Ui();
         Console.WriteLine("ALL_YOUTUBE_ROUTING_TESTS_PASS");
+    }
+
+    static RouteRule Instagram(string domain = "instagram.com") => new()
+        { Domain = domain, Route = "VEGA", Manual = true, MyRuleEnabled = true };
+
+    static void ServiceExpansion()
+    {
+        string[] hosts = { "www.instagram.com", "graph.instagram.com", "static.cdninstagram.com", "scontent.xx.fbcdn.net" };
+        foreach (string root in new[] { "instagram.com", "www.instagram.com" })
+            Check(hosts.All(host => RoutingPolicy.ExpectedRoute(new[] { Instagram(root) }, "mine", host) == "VEGA"),
+                "One saved rule covers the Instagram site and media: " + root);
+        var instagram = Instagram();
+        var site = new[] { instagram };
+        Check(new[] { "notinstagram.com", "fbcdn.net.example.org", "facebook.com" }.All(host =>
+            RoutingPolicy.ExpectedRoute(site, "mine", host) == "DIRECT"), "Unrelated domains stay DIRECT");
+        Check(RoutingPolicy.ExpectedRoute(new[] { Instagram("youtube.com") }, "mine", "r1.googlevideo.com") == "VEGA",
+            "YouTube main domain expands to its media without clicking the preset");
+        var exceptions = new[] { instagram,
+            new RouteRule { Domain = "domain-exact:static.cdninstagram.com", Route = "DIRECT", Manual = true },
+            new RouteRule { Domain = "fbcdn.net", Route = "REJECT", Manual = true } };
+        Check(RoutingPolicy.ExpectedRoute(exceptions, "mine", "static.cdninstagram.com") == "DIRECT"
+            && RoutingPolicy.ExpectedRoute(exceptions, "mine", "x.cdninstagram.com") == "VEGA"
+            && RoutingPolicy.ExpectedRoute(exceptions, "mine", "scontent.xx.fbcdn.net") == "REJECT",
+            "Explicit exceptions override generated suffixes");
+        var disabled = Instagram(); disabled.MyRuleEnabled = false;
+        var auto = Instagram(); auto.Manual = false;
+        var direct = Instagram(); direct.Route = "DIRECT";
+        Check(new[] { Instagram("domain-exact:instagram.com"), disabled, auto, direct }.All(rule =>
+            RoutingPolicy.ExpectedRoute(new[] { rule }, "mine", "static.cdninstagram.com") == "DIRECT"),
+            "Exact, disabled, automatic and DIRECT rules do not expand");
+        instagram.PreferredNode = "Pinned";
+        var pinned = new ProxyNode { Name = "Pinned", Values = Node(18889).Values };
+        pinned.Values["name"] = pinned.Name;
+        var config = VpnCore.BuildConfig(new[] { Node(18888), pinned }, site, new AppSettings { Mode = "mine" });
+        Check(((List<string>)config["rules"]!).Contains("DOMAIN-SUFFIX,cdninstagram.com,Pinned"), "Media uses the pinned VPN server");
     }
 
     static async Task Validate(Dictionary<string, object?> config,string name)
@@ -111,10 +147,13 @@ public static class YouTubeRoutingTests
             {try{using var response=await api.GetAsync("/version",ct);if(response.IsSuccessStatusCode){ready=true;break;}}catch(HttpRequestException){}catch(TaskCanceledException) when(!ct.IsCancellationRequested){} await Task.Delay(100,ct);}
             Check(ready,"Isolated live Mihomo started");
             var enabled=YouTubeRouting.Enable(legacy);
-            Check(await core.ReloadRoutesAsync(nodes,enabled,settings)==RouteReloadResult.Applied,"Selecting YouTube updates actual live providers without reconnecting");
+            enabled.Add(Instagram());
+            Check(await core.ReloadRoutesAsync(nodes,enabled,settings)==RouteReloadResult.Applied,
+                "Adding a service updates actual live providers without reconnecting");
             using var handler=new HttpClientHandler {Proxy=new WebProxy("http://127.0.0.1:"+proxyPort),UseProxy=true};
             using var client=new HttpClient(handler);
-            foreach(string host in new[] {"www.youtube.com","rr1---sn-test.googlevideo.com","youtubei.googleapis.com"})
+            foreach(string host in new[] {"www.youtube.com","rr1---sn-test.googlevideo.com","youtubei.googleapis.com",
+                "www.instagram.com","static.cdninstagram.com","scontent.xx.fbcdn.net"})
             {
                 Task<string> received=ServeSocks(upstream,ct);
                 using var request=new HttpRequestMessage(HttpMethod.Get,"http://"+host+"/videoplayback");request.Headers.ConnectionClose=true;

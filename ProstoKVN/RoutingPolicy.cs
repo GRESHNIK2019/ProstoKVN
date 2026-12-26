@@ -33,6 +33,38 @@ public static class RoutingPolicy
             .ThenByDescending(r => { RouteTarget.TryParse(r.Domain, out var t); return t.Priority; })
             .ThenByDescending(r => r.UpdatedUtc);
     }
+
+    private static readonly IReadOnlyList<string> InstagramDomains =
+        Array.AsReadOnly(new[] { "instagram.com", "cdninstagram.com", "fbcdn.net" });
+
+    internal static IReadOnlyList<string> RelatedDomains(RouteRule rule)
+        => rule.Manual && rule.Route == "VEGA" && RouteTarget.TryParse(rule.Domain, out var target)
+            && target.Kind == RouteTargetKind.Domain
+                ? target.Value switch
+                {
+                    "instagram.com" or "www.instagram.com" => InstagramDomains,
+                    "youtube.com" or "www.youtube.com" or "youtu.be" => YouTubeRouting.Domains,
+                    _ => Array.Empty<string>()
+                }
+                : Array.Empty<string>();
+
+    public static IEnumerable<RouteRule> SelectEffective(IEnumerable<RouteRule> rules, string mode, bool manual)
+    {
+        var explicitRules = Select(rules, mode, manual).ToList();
+        foreach (var rule in explicitRules) yield return rule;
+        if (!manual) yield break;
+
+        // Compile service defaults after explicit rules, without persisting additional rows.
+        var suffixes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var rule in explicitRules)
+            if (RouteTarget.TryParse(rule.Domain, out var target) && target.Kind == RouteTargetKind.Domain)
+                suffixes.Add(target.Value);
+        foreach (var rule in explicitRules)
+            foreach (string domain in RelatedDomains(rule))
+                if (suffixes.Add(domain))
+                    yield return new RouteRule { Domain = domain, Route = rule.Route, PreferredNode = rule.PreferredNode };
+    }
+
     public static IEnumerable<string> DiscordRules(string mode) => NormalizeMode(mode) switch
     {
         "mine" or "direct" => Enumerable.Empty<string>(),
@@ -73,7 +105,7 @@ public static class RoutingPolicy
             if (b[0] == 127 || b[0] == 10 || b[0] == 192 && b[1] == 168
                 || b[0] == 172 && b[1] >= 16 && b[1] <= 31 || b[0] == 169 && b[1] == 254) return "DIRECT";
         }
-        RouteRule? Match(bool manual) => Select(rules, mode, manual).FirstOrDefault(r =>
+        RouteRule? Match(bool manual) => SelectEffective(rules, mode, manual).FirstOrDefault(r =>
             RouteTarget.TryParse(r.Domain, out var t) && t.Matches(host, ip, process, path));
         string Destination(RouteRule r) => nodes != null && settings != null ? Target(r, nodes, settings)
             : r.Route == "VEGA" && !string.IsNullOrWhiteSpace(r.PreferredNode) ? r.PreferredNode : r.Route;

@@ -83,6 +83,7 @@ public sealed class RouteRule
         + (RouteTarget.TryParse(Domain, out var scope) && scope.IsDomain
             ? scope.Kind == RouteTargetKind.DomainExact ? " · Только этот адрес"
                 : " · Весь домен и поддомены" : "")
+        + (RoutingPolicy.RelatedDomains(this) is { Count: > 0 } related ? " · Домены сервиса: " + string.Join(", ", related) : "")
         + (string.IsNullOrWhiteSpace(PreferredNode) ? "" : " · " + PreferredNode)
         + " · " + (!string.IsNullOrEmpty(Preset) ? "Набор: " + Preset : Manual ? "Ручное правило" : "Автоматическое правило")
         + (IncludedInMine ? " · Только выбранное: да" : " · Только выбранное: нет")
