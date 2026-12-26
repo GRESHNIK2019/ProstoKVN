@@ -29,7 +29,7 @@
  <Grid Grid.Row="1">
  <TabControl x:Name="MainTabs">
   <TabControl.Style><Style TargetType="TabControl" BasedOn="{StaticResource {x:Type TabControl}}"><Style.Triggers><DataTrigger Binding="{Binding IsExpanded,ElementName=AddRuleSection}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers></Style></TabControl.Style>
-  <TabItem Header="Подключение" Tag="&#xE774;">
+  <TabItem Header="Подключение" Tag="{StaticResource NavIconConnection}">
    <ScrollViewer x:Name="HomePageScroll" Style="{StaticResource PageScroll}">
     <Grid x:Name="HomePanel" MaxWidth="880" VerticalAlignment="Center">
      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -120,7 +120,7 @@
     </Grid>
    </ScrollViewer>
   </TabItem>
-  <TabItem Header="Подписки" Tag="&#xE8F1;">
+  <TabItem Header="Подписки" Tag="{StaticResource NavIconSubscriptions}">
    <ScrollViewer x:Name="SubscriptionsPageScroll" Style="{StaticResource PageScroll}"><StackPanel Style="{StaticResource PageStack}">
     <TextBlock Text="Подписки" Style="{StaticResource PageTitle}"/><TextBlock Text="Источники серверов и ваши ссылки подключения." Style="{StaticResource PageDescription}"/>
     <WrapPanel Margin="0,0,0,12"><Button x:Name="NewSubscriptionButton" Content="Добавить ссылку" Click="NewSubscription_Click" Margin="0,0,8,8"/><Button x:Name="EditSubscriptionButton" Content="Изменить" Click="EditSubscription_Click" IsEnabled="False" Style="{StaticResource TertiaryButton}" Margin="0,0,8,8"/><Button x:Name="RemoveSubscriptionButton" Content="Удалить" Click="RemoveSubscription_Click" IsEnabled="False" Style="{StaticResource DangerButton}" Margin="0,0,8,8"/><Button x:Name="RefreshAllSubscriptionsButton" Content="Обновить все" Click="RefreshAllSubscriptions_Click" Style="{StaticResource TertiaryButton}" Margin="0,0,0,8"/></WrapPanel>
@@ -208,7 +208,7 @@
     </StackPanel></Expander>
    </StackPanel></ScrollViewer>
   </TabItem>
-  <TabItem Header="Маршрутизация" Tag="&#xE8A5;">
+  <TabItem Header="Маршрутизация" Tag="{StaticResource NavIconRoutes}">
    <ScrollViewer x:Name="RulesPageScroll" Style="{StaticResource PageScroll}"><StackPanel Style="{StaticResource PageStack}">
     <TextBlock Text="Маршрутизация" Style="{StaticResource PageTitle}"/><TextBlock Text="Выберите режим. Добавьте сайты и приложения, для которых нужен отдельный маршрут." Style="{StaticResource PageDescription}"/>
     <Border Background="{DynamicResource AccentSoft}" CornerRadius="8" Padding="12" Margin="0,0,0,16">
@@ -391,7 +391,7 @@
      </StackPanel></Expander>
    </StackPanel></ScrollViewer>
   </TabItem>
-  <TabItem Header="Настройки" Tag="&#xE713;">
+  <TabItem Header="Настройки" Tag="{StaticResource NavIconSettings}">
    <ScrollViewer x:Name="SettingsPageScroll" Style="{StaticResource PageScroll}"><StackPanel Style="{StaticResource PageStack}">
     <TextBlock Text="Настройки" Style="{StaticResource PageTitle}"/><TextBlock Text="Дополнительные параметры сети и обновления приложения." Style="{StaticResource PageDescription}"/>
      <Expander x:Name="TunAdvancedSection" Header="Дополнительные настройки TUN" Style="{StaticResource CompactSectionStyle}" IsExpanded="False">
@@ -415,7 +415,7 @@
     </StackPanel></Expander>
    </StackPanel></ScrollViewer>
   </TabItem>
-  <TabItem Header="Мониторинг" Tag="&#xE897;">
+  <TabItem Header="Мониторинг" Tag="{StaticResource NavIconMonitoring}">
    <ScrollViewer x:Name="HelpPageScroll" Style="{StaticResource PageScroll}"><StackPanel Style="{StaticResource PageStack}">
     <TextBlock Text="Мониторинг и диагностика" Style="{StaticResource PageTitle}"/><TextBlock Text="Здесь видно, какие соединения действительно идут через VPN, а какие — напрямую." Style="{StaticResource PageDescription}"/>
     <Border Style="{StaticResource Card}"><StackPanel>
