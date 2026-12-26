@@ -11,6 +11,7 @@ public static class RoutingPolicy
         Mode = NormalizeMode(s.Mode), Tun = s.Tun || RequiresTun(s.Mode),
         TunStack = VpnCore.NormalizeTunStack(s.TunStack), TunDnsHijack = s.TunDnsHijack,
         TunStrictRoute = s.TunStrictRoute, AutoLearn = s.AutoLearn,
+        AutoConnectOnStartup = s.AutoConnectOnStartup,
         SelectedNode = s.SelectedNode, ProtectedUrl = s.ProtectedUrl, Theme = s.Theme
     };
     public static bool IsCurrent(RouteRule rule) => rule.Manual || !rule.ExpiresUtc.HasValue || rule.ExpiresUtc > DateTime.UtcNow;

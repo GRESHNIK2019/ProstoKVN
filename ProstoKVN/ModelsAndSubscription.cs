@@ -115,6 +115,7 @@ public sealed class AppSettings
     public bool TunDnsHijack { get; set; } = true;
     public bool TunStrictRoute { get; set; }
     public bool AutoLearn { get; set; } = true;
+    public bool AutoConnectOnStartup { get; set; }
     public string SelectedNode { get; set; } = "";
     public string ProtectedUrl { get; set; } = "";
     public string Theme { get; set; } = "light";

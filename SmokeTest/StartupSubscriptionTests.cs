@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
@@ -107,6 +108,39 @@ public static class StartupSubscriptionTests
                     && ((Button)offline.FindName("ConnectButton")).IsEnabled,
                     "Offline startup retains two DPAPI-cached servers for manual retry");
                 offline.Close();
+
+                UserStore.SaveSettings(new AppSettings {
+                    ProtectedUrl = UserStore.EncryptUrl(Url), SelectedNode = "Preferred B", AutoConnectOnStartup = true
+                });
+                Check(RoutingPolicy.Snapshot(UserStore.LoadSettings()).AutoConnectOnStartup,
+                    "Autoconnect preference survives storage and settings migration snapshots");
+                var startupHook = typeof(MainWindow).GetField("startupConnectOverride", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                var cachedAuto = NewWindow();
+                int autoCalls = 0, refreshCalls = 0;
+                startupHook.SetValue(cachedAuto, (Func<Task>)(() => {
+                    autoCalls++;
+                    Check(refreshCalls == 0 && ((ProxyNode)((ComboBox)cachedAuto.FindName("ServerBox")).SelectedItem).Name.EndsWith(" · Preferred B"),
+                        "Autoconnect uses the saved cached server before refreshing the subscription");
+                    return Task.CompletedTask;
+                }));
+                cachedAuto.StartupSubscriptionLoader = _ => {
+                    refreshCalls++;
+                    return Task.FromException<SubscriptionImporter.Result>(new InvalidOperationException("offline"));
+                };
+                cachedAuto.Show();
+                PumpUntil(() => refreshCalls == 1 && autoCalls == 1, "Startup attempts the saved server only once");
+                cachedAuto.Close();
+
+                UserStore.SaveSettings(new AppSettings {
+                    ProtectedUrl = UserStore.EncryptUrl(Url), SelectedNode = "Missing server", AutoConnectOnStartup = true
+                });
+                var missing = NewWindow();
+                startupHook.SetValue(missing, (Func<Task>)(() => { autoCalls++; return Task.CompletedTask; }));
+                missing.StartupSubscriptionLoader = cachedAuto.StartupSubscriptionLoader;
+                missing.Show();
+                PumpUntil(() => ((TextBlock)missing.FindName("ConnectionHint")).Text.Contains("не найден"), "Missing server is reported on the home page");
+                Check(autoCalls == 1 && UserStore.LoadSettings().SelectedNode == "Missing server", "No automatic switch to a different cached server");
+                missing.Close();
 
                 UserStore.SaveSettings(new AppSettings {
                     ProtectedUrl = UserStore.EncryptUrl(Url), SelectedNode = "Preferred B"

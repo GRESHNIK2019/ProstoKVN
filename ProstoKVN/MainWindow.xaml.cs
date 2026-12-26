@@ -104,6 +104,7 @@ public partial class MainWindow : Window
                 _ = CheckUpdatesAsync(false);
         };
         settings = UserStore.LoadSettings();
+        InitializeStartupOptions();
         settings.Mode = RoutingPolicy.NormalizeMode(settings.Mode);
         ApplyTheme(settings.Theme, save: false);
         rules = UserStore.LoadRules();
@@ -265,6 +266,7 @@ public partial class MainWindow : Window
             : "VPN-выход не подтверждён";
         ConnectionHint.Text = connectionBusy ? "Проверяем доступ через сервер."
             : !active && desired ? "Повторяем попытку подключения."
+            : !active && startupConnectionMessage is { } startupMessage ? startupMessage
             : !active && nodes.Count == 0 ? (profiles.Count == 0
                 ? "Добавьте ссылку от провайдера."
                 : "Загрузите серверы из подписки.")
@@ -621,7 +623,7 @@ public partial class MainWindow : Window
     private void RebuildServerList()
     {
         ResetServerLatencySession();
-        var preferred = (ServerBox.SelectedItem as ProxyNode)?.Name ?? settings.SelectedNode;
+        var preferred = startupPreferredNode ?? (ServerBox.SelectedItem as ProxyNode)?.Name ?? settings.SelectedNode;
         var merged = SubscriptionProfileStore.Merge(profiles
             .Where(p => profileNodes.ContainsKey(p.Id))
             .Select(p => (p, (IReadOnlyList<ProxyNode>)profileNodes[p.Id])));
@@ -691,19 +693,30 @@ public partial class MainWindow : Window
         startupSubscriptionLoadStarted = true;
         if (profiles.Count == 0) return;
 
-        foreach (var profile in profiles)
+        string savedName = settings.SelectedNode;
+        int revision = connectionRevision;
+        startupPreferredNode = settings.AutoConnectOnStartup && !string.IsNullOrWhiteSpace(savedName) ? savedName : null;
+        try
         {
-            if (!SubscriptionCache.TryLoad(profile.Url, out var cached, out _)) continue;
-            profileNodes[profile.Id] = cached;
-            profile.NodeCount = cached.Count;
+            foreach (var profile in profiles)
+            {
+                if (!SubscriptionCache.TryLoad(profile.Url, out var cached, out _)) continue;
+                profileNodes[profile.Id] = cached;
+                profile.NodeCount = cached.Count;
+            }
+            if (profileNodes.Count > 0)
+            {
+                RebuildServerList();
+                RefreshSubscriptionList(profiles.FirstOrDefault());
+                AppendLog($"Восстановлено {nodes.Count} серверов из защищённого кэша.");
+            }
+            bool attempted = await TryAutoConnectOnStartupAsync(revision);
+            await RefreshAllSubscriptionsAsync(startup: true);
+            if (!attempted && startupPreferredNode != null && settings.AutoConnectOnStartup && revision == connectionRevision
+                && !isWindowClosing && !await TryAutoConnectOnStartupAsync(revision))
+                ReportStartupConnection("Сохранённый сервер не найден. Выберите сервер вручную.");
         }
-        if (profileNodes.Count > 0)
-        {
-            RebuildServerList();
-            RefreshSubscriptionList(profiles.FirstOrDefault());
-            AppendLog($"Восстановлено {nodes.Count} серверов из защищённого кэша.");
-        }
-        await RefreshAllSubscriptionsAsync(startup: true);
+        finally { startupPreferredNode = null; }
     }
 
     private async void RefreshAllSubscriptions_Click(object sender, RoutedEventArgs e)
@@ -927,13 +940,19 @@ public partial class MainWindow : Window
             Disconnect_Click(sender, e);
             return;
         }
+        await ConnectAsync(automatic: false);
+    }
+
+    private async Task ConnectAsync(bool automatic)
+    {
+        startupConnectionMessage = null;
         connectionBusy = true;
         ConnectButton.IsEnabled = false;
         UpdateConnectionUi();
         int revision = ++connectionRevision;
         try
         {
-            if (nodes.Count == 0 && profiles.Count == 0)
+            if (!automatic && nodes.Count == 0 && profiles.Count == 0)
             {
                 if (SubscriptionImporter.IsValidUrl(SubscriptionBox.Text))
                     await ImportAsync();
@@ -943,9 +962,10 @@ public partial class MainWindow : Window
                     return;
                 }
             }
-            if (nodes.Count == 0 && profiles.Count > 0)
+            if (!automatic && nodes.Count == 0 && profiles.Count > 0)
                 await RefreshAllSubscriptionsAsync();
             if (nodes.Count == 0 || revision != connectionRevision || isWindowClosing) return;
+            if (!automatic && ServerBox.SelectedItem is ProxyNode selected) settings.SelectedNode = selected.Name;
             recovery.Enable();
             vpnExitVerified = false;
             consecutiveFailedVpnChecks = 0;
@@ -954,14 +974,19 @@ public partial class MainWindow : Window
             recovery.Healthy();
             RecoveryText.Text = "Соединение под наблюдением";
             learner.ResetExitCountries();
-            await VerifyConnectedAsync();
+            await VerifyConnectedAsync(quick: automatic);
         }
         catch (Exception ex)
         {
             if (revision != connectionRevision || isWindowClosing) return;
             StatusLabel.Text = "Не удалось подключиться";
             AppendLog("Ошибка запуска: " + ex.Message);
-            ClientDialog.Show(this,ex.Message, "ProstoKVN", MessageBoxButton.OK, MessageBoxImage.Error);
+            if (automatic)
+            {
+                recovery.Disable();
+                ReportStartupConnection("Автоподключение не удалось: " + ex.Message);
+            }
+            else ClientDialog.Show(this,ex.Message, "ProstoKVN", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         finally { FinishConnectionOperation(revision); }
     }
@@ -1021,6 +1046,9 @@ public partial class MainWindow : Window
         UpdateLatencyUi();
         if (!IsLoaded || ServerBox.SelectedItem == null) return;
         UpdateEngineInfo();
+        // A temporary cached fallback must not replace the saved startup target.
+        if (rebindingServers && startupPreferredNode != null) return;
+        if (!rebindingServers) startupPreferredNode = null;
         Persist();
         UpdateConnectionUi();
         if (!rebindingServers && recovery.Desired) _ = ReconnectForSelectionAsync();
