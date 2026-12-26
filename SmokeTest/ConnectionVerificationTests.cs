@@ -13,6 +13,12 @@ public static class ConnectionVerificationTests
             Task.FromResult(handler(request));
     }
 
+    private sealed class AsyncHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => handler(request, cancellationToken);
+    }
+
     private static HttpClient Client(Func<HttpRequestMessage, HttpResponseMessage> f) =>
         new(new StubHandler(f)) { Timeout = TimeSpan.FromSeconds(1) };
 
@@ -88,6 +94,40 @@ public static class ConnectionVerificationTests
                 () => Task.CompletedTask);
             Check(answer.Verified && attempts == 2,
                 "Startup transient recovers automatically on second attempt");
+        }
+        int quickRequests = 0;
+        using (var direct = Client(_ => Http(503)))
+        using (var vpn = Client(_ => { quickRequests++; return Http(503); }))
+        {
+            var answer = await ConnectionVerifier.VerifyAsync(vpn, direct,
+                () => throw new InvalidOperationException("Quick check must not retry."), quick: true);
+            Check(!answer.Verified && quickRequests == 2 && answer.Detail.Contains("в фоне"),
+                "Quick check makes one pass and defers retries");
+        }
+        using (var direct = Client(_ => Exit("RU", directIp)))
+        using (var vpn = Client(req => req.RequestUri!.Host == "ipinfo.io" ? Exit("RU", directIp) : Http(204)))
+        {
+            var answer = await ConnectionVerifier.VerifyAsync(vpn, direct, null, quick: true);
+            Check(!answer.Verified && answer.Detail.Contains("совпадает"),
+                "Quick fallback cannot override a matching public IP");
+        }
+        var fallbackStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool lookupObservedFallback = false;
+        using (var direct = Client(_ => Exit("RU", directIp)))
+        using (var vpn = new HttpClient(new AsyncHandler(async (req, cancellation) =>
+        {
+            if (req.RequestUri!.Host != "ipinfo.io")
+            {
+                fallbackStarted.TrySetResult();
+                return Http(204);
+            }
+            await fallbackStarted.Task.WaitAsync(cancellation);
+            lookupObservedFallback = true;
+            return Http(503);
+        })) { Timeout = TimeSpan.FromSeconds(1) })
+        {
+            var answer = await ConnectionVerifier.VerifyAsync(vpn, direct, null, quick: true);
+            Check(answer.Verified && lookupObservedFallback, "Quick check starts the HTTPS fallback alongside the IP lookup");
         }
         Console.WriteLine("ALL_CONNECTION_VERIFICATION_TESTS_PASS");
     }

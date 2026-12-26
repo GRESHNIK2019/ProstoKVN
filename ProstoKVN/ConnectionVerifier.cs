@@ -37,11 +37,11 @@ public static class ConnectionVerifier
         return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
     }
 
-    public static async Task<ConnectionVerificationResult> VerifyAsync()
+    public static async Task<ConnectionVerificationResult> VerifyAsync(bool quick = false)
     {
         using var vpn = CreateClient(VpnCore.VpnProbePort);
         using var direct = CreateClient(VpnCore.DirectProbePort);
-        return await VerifyAsync(vpn, direct, () => Task.Delay(900));
+        return await VerifyAsync(vpn, direct, () => Task.Delay(900), quick);
     }
 
     /// <summary>
@@ -49,16 +49,22 @@ public static class ConnectionVerifier
     /// starting any networking core or altering the live system VPN.
     /// </summary>
     public static async Task<ConnectionVerificationResult> VerifyAsync(
-        HttpClient vpn, HttpClient direct, Func<Task>? pause)
+        HttpClient vpn, HttpClient direct, Func<Task>? pause, bool quick = false)
     {
+        int attempts = quick ? 1 : 3;
+        TimeSpan exitTimeout = TimeSpan.FromSeconds(quick ? 4 : 6);
         string lastError = "";
-        for (int attempt = 0; attempt < 3; attempt++)
+        for (int attempt = 0; attempt < attempts; attempt++)
         {
             // Independent proxy listeners are tied to VEGA and DIRECT by
             // Mihomo IN-NAME rules, regardless of Smart mode's MATCH fallback.
-            var vpnExitTask = ReadExitAsync(vpn);
-            var directExitTask = ReadExitAsync(direct);
-            await Task.WhenAll(vpnExitTask, directExitTask);
+            var vpnExitTask = ReadExitAsync(vpn, exitTimeout);
+            var directExitTask = ReadExitAsync(direct, exitTimeout);
+            var exits = Task.WhenAll(vpnExitTask, directExitTask);
+            // The quick check shares one timeout window across the primary and fallback probes.
+            var fallbackTask = quick ? GoogleConnectivityAsync(vpn, exitTimeout) : null;
+            if (fallbackTask == null) await exits;
+            else await Task.WhenAll(exits, fallbackTask);
             var vpnExit = vpnExitTask.Result;
             var directExit = directExitTask.Result;
 
@@ -86,7 +92,7 @@ public static class ConnectionVerifier
             // Connectivity fallback for services where ipinfo.io is blocked.
             // Only HTTP 204 on the VPN-bound listener is success. It cannot
             // confirm the country, which is reported explicitly.
-            if (await GoogleConnectivityAsync(vpn))
+            if (await (fallbackTask ?? GoogleConnectivityAsync(vpn, TimeSpan.FromSeconds(5))))
             {
                 return new ConnectionVerificationResult(true,
                     "VPN-прокси отвечает: HTTPS 204 через выбранный сервер. Страна выхода не определена.",
@@ -96,19 +102,21 @@ public static class ConnectionVerifier
             lastError = string.IsNullOrWhiteSpace(vpnExit.Error)
                 ? "контрольные HTTPS-запросы не прошли"
                 : vpnExit.Error;
-            if (attempt < 2 && pause != null)
+            if (attempt + 1 < attempts && pause != null)
                 await pause();
         }
+        if (quick)
+            return new ConnectionVerificationResult(false, "VPN-выход не подтверждён: " + lastError + ". Повторная проверка в фоне.");
         return new ConnectionVerificationResult(false,
             "Не удалось подтвердить выход через VPN после трёх попыток: " +
             lastError + ". Проверь сервер и подключение; отдельный сайт может быть недоступен.");
     }
 
-    private static async Task<ExitResult> ReadExitAsync(HttpClient client)
+    private static async Task<ExitResult> ReadExitAsync(HttpClient client, TimeSpan timeout)
     {
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            using var cts = new CancellationTokenSource(timeout);
             using var response = await client.GetAsync(
                 "https://ipinfo.io/json", HttpCompletionOption.ResponseHeadersRead,
                 cts.Token);
@@ -136,11 +144,11 @@ public static class ConnectionVerifier
         }
     }
 
-    private static async Task<bool> GoogleConnectivityAsync(HttpClient client)
+    private static async Task<bool> GoogleConnectivityAsync(HttpClient client, TimeSpan timeout)
     {
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var cts = new CancellationTokenSource(timeout);
             using var response = await client.GetAsync(
                 "https://www.google.com/generate_204",
                 HttpCompletionOption.ResponseHeadersRead, cts.Token);

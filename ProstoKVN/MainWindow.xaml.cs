@@ -260,7 +260,9 @@ public partial class MainWindow : Window
             : !active && desired ? "Восстанавливаем соединение"
             : !active ? "VPN выключен"
             : appliedMode == "direct" ? "Работает без VPN"
-            : vpnExitVerified ? "VPN подключён" : "Проверяем соединение";
+            : vpnExitVerified ? "VPN подключён"
+            : vpnVerificationBusy || lastVpnVerificationUtc == DateTime.MinValue ? "Проверяем соединение"
+            : "VPN-выход не подтверждён";
         ConnectionHint.Text = connectionBusy ? "Проверяем доступ через сервер."
             : !active && desired ? "Повторяем попытку подключения."
             : !active && nodes.Count == 0 ? (profiles.Count == 0
@@ -269,9 +271,9 @@ public partial class MainWindow : Window
             : !active ? "Выберите сервер и подключитесь."
             : pending ? "Новые настройки ещё не применены."
             : appliedMode == "direct" ? "Трафик идёт напрямую."
+            : !vpnExitVerified ? "Ядро запущено. Проверка VPN-выхода повторится."
             : appliedMode == "mine" ? "VPN только для выбранных правил. Остальной трафик — DIRECT."
-            : vpnExitVerified ? "Доступ через VPN подтверждён."
-            : "VPN-выход ещё не подтверждён.";
+            : "Доступ через VPN подтверждён.";
         ConnectButton.Content = connectionBusy ? "Подключаемся…" : active || desired ? "Отключиться"
             : nodes.Count == 0 && profiles.Count == 0 ? "Добавить подписку" : "Подключиться";
         DisconnectButton.Visibility = connectionBusy ? Visibility.Visible : Visibility.Collapsed;
@@ -311,7 +313,7 @@ public partial class MainWindow : Window
     private async void ApplyConnectionSettings_Click(object sender, RoutedEventArgs e)
     {
         if (connectionBusy || !core.IsRunning) return;
-        await ReconnectForSelectionAsync();
+        await ReconnectForSelectionAsync(quickVerification: true);
     }
 
     private void CloseSubscriptionEditor_Click(object sender, RoutedEventArgs e)
@@ -910,6 +912,7 @@ public partial class MainWindow : Window
             appliedTunStack = VpnCore.NormalizeTunStack(connectionSettings.TunStack);
             appliedTunDnsHijack = connectionSettings.TunDnsHijack;
             appliedTunStrictRoute = connectionSettings.TunStrictRoute;
+            lastVpnVerificationUtc = DateTime.MinValue;
             ResetQualityForNewConnection();
             return true;
         }
@@ -1022,7 +1025,7 @@ public partial class MainWindow : Window
         UpdateConnectionUi();
         if (!rebindingServers && recovery.Desired) _ = ReconnectForSelectionAsync();
     }
-    private async Task ReconnectForSelectionAsync()
+    private async Task ReconnectForSelectionAsync(bool quickVerification = false)
     {
         int revision = ++connectionRevision;
         connectionBusy = true;
@@ -1034,7 +1037,7 @@ public partial class MainWindow : Window
             consecutiveFailedVpnChecks = 0;
             if (!await StartCoreForRevisionAsync(revision)) return;
             learner.ResetExitCountries();
-            await VerifyConnectedAsync();
+            await VerifyConnectedAsync(quickVerification);
             if (revision == connectionRevision)
                 AppendLog("Выбран сервер: " + settings.SelectedNode);
         }
@@ -1056,7 +1059,7 @@ public partial class MainWindow : Window
         ConnectButton.IsEnabled = true;
         UpdateConnectionUi();
     }
-    private async Task VerifyConnectedAsync()
+    private async Task VerifyConnectedAsync(bool quick = false)
     {
         if (appliedMode == "direct")
         {
@@ -1074,7 +1077,7 @@ public partial class MainWindow : Window
             // Do not confuse an active local proxy process with a verified
             // VPN exit. After a cold start, the server may need time to dial.
             // MonitorTickAsync will retry this check without reconnecting.
-            var verification = await ConnectionVerifier.VerifyAsync();
+            var verification = await ConnectionVerifier.VerifyAsync(quick);
             if (revision != connectionRevision || !core.IsRunning || !recovery.Desired)
                 return;
 
