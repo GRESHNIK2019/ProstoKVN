@@ -329,12 +329,23 @@ public partial class MainWindow : Window
             await CheckUpdatesAsync(true);
     }
 
+    private void RefreshUpdateNotice()
+    {
+        var visibility = readyUpdate == null ? Visibility.Collapsed : Visibility.Visible;
+        HomeUpdateBanner.Visibility = visibility;
+        UpdateBadge.Visibility = visibility;
+        HomeUpdateText.Text = readyUpdate == null ? "" : checkingUpdates
+            ? UpdateStatusText.Text : "Доступна новая версия " + readyUpdate.Tag.TrimStart('v');
+        HomeUpdateButton.IsEnabled = !checkingUpdates;
+    }
+
     private async Task CheckUpdatesAsync(bool manual)
     {
         if (checkingUpdates || isWindowClosing) return;
         checkingUpdates = true;
         CheckUpdateButton.IsEnabled = false;
         if (manual) UpdateStatusText.Text = "Проверяю GitHub Releases...";
+        RefreshUpdateNotice();
         try
         {
             var assembly = typeof(MainWindow).Assembly.GetName().Version ?? new Version(0, 0);
@@ -364,7 +375,11 @@ public partial class MainWindow : Window
         finally
         {
             checkingUpdates = false;
-            if (!isWindowClosing) CheckUpdateButton.IsEnabled = true;
+            if (!isWindowClosing)
+            {
+                CheckUpdateButton.IsEnabled = true;
+                RefreshUpdateNotice();
+            }
         }
     }
 
@@ -391,8 +406,12 @@ public partial class MainWindow : Window
         try
         {
             UpdateStatusText.Text = "Скачиваю релиз с GitHub...";
+            RefreshUpdateNotice();
             var progress = new Progress<int>(percent =>
-                UpdateStatusText.Text = $"Загрузка обновления: {percent}%");
+            {
+                UpdateStatusText.Text = $"Загрузка обновления: {percent}%";
+                RefreshUpdateNotice();
+            });
             string stage = await GitHubUpdateService.StageAsync(release, progress);
             if (isWindowClosing) return;
             string helper = System.IO.Path.Combine(installPath, "updater", "ProstoKVN.Updater.exe");
@@ -429,7 +448,11 @@ public partial class MainWindow : Window
         finally
         {
             checkingUpdates = false;
-            if (!isWindowClosing) CheckUpdateButton.IsEnabled = true;
+            if (!isWindowClosing)
+            {
+                CheckUpdateButton.IsEnabled = true;
+                RefreshUpdateNotice();
+            }
         }
     }
 

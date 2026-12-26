@@ -77,8 +77,8 @@ public partial class MainWindow
         CoverageHint.Text = modeTitle + " · " + (settings.Tun ? "Все приложения (TUN)" : "Системный прокси");
         CoverageHint.ToolTip = ModeDescription.Text;
         RulesApplyStatus.Text = rulesApplyError ?? (HasPendingConnectionSettings
-            ? "Изменения сохранены. Нажмите «Применить», чтобы переподключиться с новыми настройками."
-            : core.IsRunning ? "Правила применены к текущему подключению. Новые соединения используют выбранный маршрут."
+            ? $"Ожидают применения · Сейчас: {RoutingModes.Title(appliedMode ?? "smart")}"
+            : core.IsRunning ? "Правила применены"
                 : "Правила сохранены. Они начнут действовать при подключении.");
         ApplyRulesButton.Visibility = HasPendingConnectionSettings ? Visibility.Visible : Visibility.Collapsed;
         RulesApplyStatus.SetResourceReference(TextBlock.ForegroundProperty,
@@ -97,6 +97,8 @@ public partial class MainWindow
         int count = YouTubeRouting.ActiveDomainCount(rules, settings.Mode);
         YouTubePresetStatus.Text = $"Через VPN: {count} из {YouTubeRouting.Domains.Count} адресов сервиса. Ручные исключения имеют приоритет.";
         EnableYouTubeButton.IsEnabled = count < YouTubeRouting.Domains.Count;
+        EnableYouTubeButton.Visibility = EnableYouTubeButton.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+        YouTubePresetSection.Header = EnableYouTubeButton.IsEnabled ? "Готовый набор · YouTube" : "YouTube включён";
         EnableYouTubeButton.Content = EnableYouTubeButton.IsEnabled ? "Включить YouTube" : "YouTube включён";
     }
 

@@ -9,6 +9,12 @@ public partial class MainWindow
 {
     private const string RouteShareFilter = "Список маршрутов ProstoKVN (*.prostokvn-routes.json)|*.prostokvn-routes.json|JSON (*.json)|*.json";
 
+    private void RuleShareMenu_Click(object sender, RoutedEventArgs e)
+    {
+        RuleShareButton.ContextMenu.PlacementTarget = RuleShareButton;
+        RuleShareButton.ContextMenu.IsOpen = true;
+    }
+
     private void ExportRoutes_Click(object sender, RoutedEventArgs e)
     {
         try

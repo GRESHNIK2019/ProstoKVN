@@ -202,8 +202,23 @@ public static class YouTubeRoutingTests
                 void Call(string name)=>typeof(MainWindow).GetMethod(name,Private)!.Invoke(w,new object?[]{null,new RoutedEventArgs()});
                 void Pump(){var frame=new DispatcherFrame();Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false));Dispatcher.PushFrame(frame);w.UpdateLayout();}
                 w.Show();Pump();typeof(MainWindow).GetMethod("HideOnboarding",Private)!.Invoke(w,null);
+                var banner = Get<Border>("HomeUpdateBanner");
+                Check(banner.Visibility == Visibility.Collapsed,"Home does not reserve space when there is no update");
+                var update = typeof(MainWindow).GetField("readyUpdate",Private)!;
+                var busy = typeof(MainWindow).GetField("checkingUpdates",Private)!;
+                void RefreshNotice() => typeof(MainWindow).GetMethod("RefreshUpdateNotice",Private)!.Invoke(w,null);
+                update.SetValue(w,new GitHubUpdate(new Version(99,0,0),"v99.0.0","","",0,""));
+                RefreshNotice();Pump();
+                Check(banner.IsVisible && Get<TextBlock>("HomeUpdateText").Text.Contains("99.0.0")
+                    && Get<Button>("HomeUpdateButton").IsEnabled,"Home shows a discovered version and its action");
+                busy.SetValue(w,true);RefreshNotice();
+                Check(!Get<Button>("HomeUpdateButton").IsEnabled,"Home does not allow another update while busy");
+                busy.SetValue(w,false);update.SetValue(w,null);RefreshNotice();
+                Check(banner.Visibility==Visibility.Collapsed,"Home hides the banner when no update remains");
                 Get<TabControl>("MainTabs").SelectedIndex=2;Pump();
                 Check(Get<Border>("YouTubePresetCard").IsVisible && Get<TextBlock>("YouTubePresetStatus").Text.Contains("0 из 8"),"Only Selected explains the missing service endpoints");
+                Get<Expander>("YouTubePresetSection").IsExpanded = true;
+                Pump();
                 Get<Button>("EnableYouTubeButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump();
                 Check(YouTubeRouting.ActiveDomainCount(UserStore.LoadRules(),"mine")==8 && Get<TextBlock>("YouTubePresetStatus").Text.Contains("8 из 8"),"One click persists all selected YouTube rules");
                 Check(!Get<Button>("EnableYouTubeButton").IsEnabled && Get<Button>("EnableYouTubeButton").Content.ToString()=="YouTube включён","Completed service setup is clearly marked");
@@ -213,10 +228,20 @@ public static class YouTubeRoutingTests
                 foreach(string theme in new[]{"light","dark"})
                 {
                     typeof(MainWindow).GetMethod("ApplyTheme",Private)!.Invoke(w,new object[]{theme,false});
-                    w.Width=w.MinWidth;w.Height=w.MinHeight;Get<Button>("EnableYouTubeButton").BringIntoView();Pump();
-                    var button=Get<Button>("EnableYouTubeButton");var scroll=Get<ScrollViewer>("RulesPageScroll");
-                    var bounds=button.TransformToAncestor(scroll).TransformBounds(new Rect(button.RenderSize));
-                    Check(bounds.Left>=0 && bounds.Right<=scroll.ActualWidth && bounds.Top>=0 && bounds.Bottom<=scroll.ActualHeight,"YouTube action is reachable at minimum size: "+theme);
+                    w.Width=w.MinWidth;w.Height=w.MinHeight;
+                    var scroll=Get<ScrollViewer>("RulesPageScroll");
+                    Get<TextBox>("RuleSearchBox").Clear();
+                    Pump();scroll.ScrollToTop();Pump();
+                    foreach(string name in new[]{"ModeBox","RuleSearchBox","NewRuleButton","RuleShareButton","RulesList"})
+                    {
+                        var control=Get<FrameworkElement>(name);
+                        var bounds=control.TransformToAncestor(scroll).TransformBounds(new Rect(control.RenderSize));
+                        double visibleBottom = name == "RulesList" ? bounds.Top + 28 : bounds.Bottom;
+                        Check(bounds.Left>=-1 && bounds.Right<=scroll.ActualWidth+1 && bounds.Top>=-1 && visibleBottom<=scroll.ActualHeight+1,
+                            name+" is visible without scrolling at minimum size: "+theme);
+                    }
+                    Check(Get<Button>("EnableYouTubeButton").Visibility==Visibility.Collapsed,
+                        "Completed preset does not display a disabled action: "+theme);
                     var bmp=new RenderTargetBitmap((int)Math.Ceiling(w.ActualWidth),(int)Math.Ceiling(w.ActualHeight),96,96,PixelFormats.Pbgra32);bmp.Render(w);
                     var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bmp));using var file=File.Create(Path.Combine(UserStore.Home,"youtube-"+theme+".png"));png.Save(file);
                 }
