@@ -48,6 +48,37 @@ public partial class MainWindow
     }
     private void ClearLiveRoutes(string status)
     { liveRoutesRows = Array.Empty<LiveConnection>(); liveRoutesMonitor.Reset(); ApplyLiveRoutesFilter(); LiveRoutesStatus.Text = status; }
+    private void LiveRoutesSelection_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (LiveRouteDetails == null || LiveRoutesList == null) return;
+        var row = LiveRoutesList.SelectedItem as LiveConnection;
+        LiveRouteDetails.Visibility = row == null ? Visibility.Collapsed : Visibility.Visible;
+        LiveRouteDetailsTitle.Text = row == null ? "" : $"{row.Owner} → {row.Target} · {row.Route}";
+        LiveRouteDetailsText.Text = row?.RouteExplanation ?? "";
+        LiveRouteVpnButton.Visibility = row != null && row.TryGetVpnRuleHost(out _)
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void LiveRouteVpn_Click(object sender, RoutedEventArgs e)
+    {
+        if (LiveRoutesList.SelectedItem is not LiveConnection row || !row.TryGetVpnRuleHost(out var host)
+            || AddRuleSection.IsExpanded) return;
+        RoutingLink_Click(sender, e);
+        SwitchRuleCategory(false);
+        NewRule_Click(sender, e);
+        var existing = rules.FirstOrDefault(r => r.Manual && RouteTarget.TryParse(r.Domain, out var target)
+            && target.Kind == RouteTargetKind.DomainExact && target.DisplayValue == host.Value);
+        if (existing != null)
+        {
+            LoadRuleEditor(existing);
+            AddRuleSection.Header = "Изменить правило";
+        }
+        DomainBox.Text = host.Value;
+        DomainScopeBox.SelectedIndex = 1;
+        RuleRouteBox.SelectedIndex = 1;
+        MyRuleEnabledBox.IsChecked = true;
+    }
+
     private void LiveRoutesFilter_Changed(object sender, RoutedEventArgs e) => ApplyLiveRoutesFilter();
     private void ApplyLiveRoutesFilter()
     {

@@ -10,6 +10,22 @@ public sealed record LiveConnection(string Id, string Process, string Host, stri
     public string Target => (Host.Length > 0 ? Host : Ip) + (Port.Length > 0 ? ":" + Port : "");
     public string Owner => (Process.Length > 0 ? Process : "Процесс неизвестен") + " · " + Network;
     public string Address => Host.Length > 0 && Host != Ip && Ip.Length > 0 ? Ip : "";
+    public bool UsesDefaultRule { get; init; }
+    public string RouteExplanation => Route switch
+    {
+        "Неизвестно" => "Ядро не сообщило однозначный маршрут." + (Rule.Length > 0 ? " Правило: " + Rule : ""),
+        _ when UsesDefaultRule => "Подходящее правило не сработало. Применён маршрут по умолчанию.",
+        _ when Rule.Length > 0 => "Сработало правило: " + Rule,
+        _ => "Ядро не сообщило, какое правило сработало."
+    };
+
+    public bool TryGetVpnRuleHost(out RouteTarget target)
+    {
+        target = default;
+        return Route == "DIRECT" && !Host.TrimStart().StartsWith("*.", StringComparison.Ordinal)
+            && RouteTarget.TryParse(Host, out target) && target.Kind == RouteTargetKind.Domain;
+    }
+
     public string Speed => $"↑ {FormatRate(UpRate)}  ↓ {FormatRate(DownRate)}";
     private static string FormatRate(long value) => value < 0 ? "—" : value >= 1048576
         ? $"{value / 1048576.0:F1} МБ/с" : $"{value / 1024.0:F1} КБ/с";
@@ -77,7 +93,7 @@ public sealed class LiveConnectionMonitor
                 }
             }
             rows.Add(new(id, owner.Length > 0 ? owner : filename, host, ip, Text(meta,"destinationPort"),
-                Text(meta,"network").ToUpperInvariant(), route, description, upRate, downRate));
+                Text(meta,"network").ToUpperInvariant(), route, description, upRate, downRate) { UsesDefaultRule = rule == "Match" });
         }
         previous = next; previousAt = now;
         return rows.OrderBy(x => x.Process, StringComparer.CurrentCultureIgnoreCase).ThenBy(x => x.Target, StringComparer.OrdinalIgnoreCase).ToArray();

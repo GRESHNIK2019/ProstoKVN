@@ -35,6 +35,15 @@ public static class LiveRoutingTests
         Check(rows.Single(r=>r.Id=="a").Route=="DIRECT" && rows.Single(r=>r.Id=="b").Route=="VPN" && rows.Single(r=>r.Id=="i").Route=="VPN","Routes come from actual DIRECT, VEGA and preferred-node chains");
         Check(rows.Count(r=>r.Route=="Неизвестно")==2 && rows.Single(r=>r.Id=="f").Route=="Блокировка","Missing and conflicting chains remain unknown; rejects are explicit");
         Check(rows.Single(r=>r.Id=="b").Rule.Contains("selected.example") && rows.Single(r=>r.Id=="c").Rule.Contains("198.51.100.8/32"),"Provider IDs resolve to matching domain and IP conditions");
+        var direct = rows.Single(r=>r.Id=="a");
+        Check(direct.RouteExplanation.Contains("по умолчанию") && direct.TryGetVpnRuleHost(out var host) && host.Value=="direct.example.ru",
+            "A default direct route explains the fallback and suggests the exact hostname");
+        Check(rows.Single(r=>r.Id=="b").RouteExplanation.Contains("selected.example")
+            && rows.Single(r=>r.Id=="d").RouteExplanation.Contains("не сообщило")
+            && rows.Where(r=>r.Id!="a").All(r=>!r.TryGetVpnRuleHost(out _)),
+            "Explicit and unknown routes are distinguished; only direct domains offer an action");
+        Check(!(direct with { Host="*.example.ru" }).TryGetVpnRuleHost(out _)
+            && !(direct with { Host="198.51.100.8" }).TryGetVpnRuleHost(out _),"Wildcard and IP targets are not suggested");
         Check(rows.All(r=>r.UpRate==-1 && r.DownRate==-1),"The initial sample does not invent a speed");
         rows=monitor.Read(Sample(2048,4096),now.AddSeconds(2),providers);
         Check(rows.Single(r=>r.Id=="a").UpRate==1024 && rows.Single(r=>r.Id=="a").DownRate==2048,"Per-flow rates use actual elapsed time and counter differences");
@@ -105,6 +114,23 @@ public static class LiveRoutingTests
                 Get<TextBox>("LiveRoutesSearch").Text=".ru";Pump();Check(Get<ListBox>("LiveRoutesList").Items.Count==1,"Search isolates a destination suffix");
                 Get<TextBox>("LiveRoutesSearch").Clear();Get<ComboBox>("LiveRoutesFilter").SelectedIndex=2;Pump();Check(Get<ListBox>("LiveRoutesList").Items.Cast<LiveConnection>().All(r=>r.Route=="DIRECT"),"DIRECT filter never mixes in VPN rows");
                 Get<ComboBox>("LiveRoutesFilter").SelectedIndex=0;Pump();
+                var live = Get<ListBox>("LiveRoutesList");
+                live.SelectedItem = live.Items.Cast<LiveConnection>().Single(r=>r.Id=="c");
+                Check(Get<Border>("LiveRouteDetails").IsVisible && !Get<Button>("LiveRouteVpnButton").IsVisible,
+                    "IP-only connections show details without a domain action");
+                live.SelectedItem = live.Items.Cast<LiveConnection>().Single(r=>r.Id=="a");
+                Await((Task)Call("RefreshLiveRoutesAsync")!);Pump();
+                Check((live.SelectedItem as LiveConnection)?.Id=="a" && Get<Button>("LiveRouteVpnButton").IsVisible,
+                    "Selection and domain action survive live refresh");
+                Call("LiveRouteVpn_Click",null,new RoutedEventArgs());Pump();
+                Check(Get<Expander>("AddRuleSection").IsExpanded && Get<TextBox>("DomainBox").Text=="direct.example.ru"
+                    && Get<ComboBox>("DomainScopeBox").SelectedIndex==1 && Get<ComboBox>("RuleRouteBox").SelectedIndex==1,
+                    "Monitor opens an exact-domain VPN rule for review");
+                Check(!UserStore.LoadRules().Any(r=>r.Domain.Contains("direct.example.ru")),"Opening the editor does not save a rule");
+                Call("AddRule_Click",null,new RoutedEventArgs());Pump();
+                Check(UserStore.LoadRules().Any(r=>r.Domain=="domain-exact:direct.example.ru" && r.Route=="VEGA" && r.IncludedInMine),
+                    "Saving the draft persists only the exact-domain VPN rule");
+                Call("LiveRoutesLink_Click",null,new RoutedEventArgs());Pump();
                 foreach(string theme in new[]{"light","dark"})foreach(double width in new[]{1040.0,840.0})
                 {
                     Call("ApplyTheme",theme,false);w.Width=width;w.Height=620;Get<ScrollViewer>("HelpPageScroll").ScrollToTop();Pump();
