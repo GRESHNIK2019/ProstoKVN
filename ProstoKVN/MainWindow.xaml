@@ -13,7 +13,7 @@
     <Ellipse Width="4" Height="4" Fill="{DynamicResource AccentText}" HorizontalAlignment="Center" VerticalAlignment="Bottom"/>
    </Grid>
    <TextBlock Text="ProstoKVN" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
-   <TextBlock x:Name="VersionText" Text="0.37.2" FontSize="10" Foreground="{DynamicResource TextMuted}" Margin="9,3,0,0" VerticalAlignment="Center"/>
+   <TextBlock x:Name="VersionText" Text="0.37.3" FontSize="10" Foreground="{DynamicResource TextMuted}" Margin="9,3,0,0" VerticalAlignment="Center"/>
    <Border x:Name="UpdateBadge" Style="{StaticResource UpdateBadge}" Margin="6,0,0,0">
     <TextBlock Text="↑" FontSize="9" FontWeight="Bold" Foreground="#FFFFFF"/>
    </Border>
@@ -258,6 +258,12 @@
      <StackPanel VerticalAlignment="Center"><TextBlock x:Name="RuleSearchLabel" Text="Поиск сайтов и IP" Style="{StaticResource FieldLabel}" Margin="0"/><TextBlock x:Name="RuleCountText" Style="{StaticResource FormHint}" Margin="0,4,0,0"/></StackPanel>
     </DockPanel>
     <Expander x:Name="RuleGroupsSection" Header="Сохранённые правила" Style="{StaticResource OpenSection}" IsExpanded="True"><StackPanel>
+    <WrapPanel Margin="0,0,0,8">
+     <Button Content="Поделиться маршрутами…" Click="ExportRoutes_Click" Style="{StaticResource GhostButton}" Margin="0,0,8,4"
+      ToolTip="Экспорт моих правил из обеих вкладок без подписок, настроек серверов и полных путей к программам"/>
+     <Button Content="Импорт маршрутов…" Click="ImportRoutes_Click" Style="{StaticResource GhostButton}" Margin="0,0,8,4"
+      ToolTip="Добавить правила из файла, сохранив существующие"/>
+    </WrapPanel>
      <TextBlock x:Name="RulesEmptyText" Text="Правила не найдены. Измените поиск или добавьте правило." Visibility="Collapsed" Style="{StaticResource FormHint}" Margin="0,0,0,12"/>
      <ListBox x:Name="RulesList" Background="Transparent" Foreground="{DynamicResource ThemeFg1A3E42}"
 
